@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import { toast, Toaster } from "react-hot-toast"; // ✅ Agregado para las alertas
 import CotizadorMantenimiento from "@/components/CotizadorMantenimiento";
+import DiagnosticoFallas from "@/components/DiagnosticoFallas";
+import AntesDespuesPaquetes from "@/components/AntesDespuesPaquetes";
 import CarritoCotizacion, {
   type ItemCotizacion,
 } from "@/components/CarritoCotizacion";
@@ -634,6 +636,21 @@ export default function LandingPage() {
       <CotizadorMantenimiento
         onEnviarWhatsApp={abrirWhatsApp}
         onAgendarConResumen={pasarCotizacionACita}
+      />
+
+      {/* DIAGNÓSTICO RÁPIDO DE FALLAS (CONECTADO AL STOCK REAL) */}
+      <DiagnosticoFallas
+        productos={productos}
+        onVerProducto={(p) => setProductoSeleccionado(p)}
+        onAgregarCarrito={agregarAlCarrito}
+        onAgendarFalla={pasarCotizacionACita}
+        onEnviarWhatsApp={abrirWhatsApp}
+      />
+
+      {/* COMPARADOR ANTES Y DESPUÉS + PAQUETES DEL TALLER */}
+      <AntesDespuesPaquetes
+        onReservarPaquete={pasarCotizacionACita}
+        onEnviarWhatsApp={abrirWhatsApp}
       />
 
       {/* DRAWER: CARRITO DE COTIZACIÓN MULTI-REPUESTO */}
