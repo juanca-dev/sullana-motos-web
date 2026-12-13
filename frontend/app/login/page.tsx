@@ -4,11 +4,11 @@ import { useRouter } from "next/navigation";
 import { toast, Toaster } from "react-hot-toast";
 import Link from "next/link";
 import { Bike } from "lucide-react";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, saveSession } from "@/lib/api";
 
 export default function LoginPage() {
   const [isRegister, setIsRegister] = useState(false);
-  const [form, setForm] = useState({ username: "", password: "", rol: "visitante" });
+  const [form, setForm] = useState({ username: "", password: "" });
   const router = useRouter();
 
   const manejarSubmit = async () => {
@@ -32,12 +32,10 @@ export default function LoginPage() {
           setIsRegister(false);
         } else {
           const data = await res.json();
-          
-          // 🔑 GUARDAMOS LAS LLAVES
-          document.cookie = `userRol=${data.rol}; path=/; max-age=3600`; 
-          localStorage.setItem("userRol", data.rol);
-          localStorage.setItem("userName", data.username);
-          
+
+          // 🔑 Guardamos el JWT y datos de sesión
+          saveSession(data.token, data.username, data.rol);
+
           toast.success(`¡Bienvenido ${data.username}! 🏍️`);
           
           setTimeout(() => {
@@ -75,14 +73,6 @@ export default function LoginPage() {
             
           <input type="password" placeholder="Contraseña" className="w-full bg-gray-800 p-4 rounded-xl outline-none focus:ring-2 focus:ring-orange-500 transition-all text-white"
             onChange={(e) => setForm({ ...form, password: e.target.value })} />
-
-          {isRegister && (
-            <select className="w-full bg-gray-800 p-4 rounded-xl outline-none focus:ring-2 focus:ring-orange-500 transition-all text-white" 
-              onChange={(e) => setForm({ ...form, rol: e.target.value })}>
-              <option value="visitante">Visitante</option>
-              <option value="admin">Administrador</option>
-            </select>
-          )}
 
           <button onClick={manejarSubmit} className="w-full bg-orange-600 py-4 rounded-xl font-bold shadow-lg shadow-orange-900/40 hover:scale-105 active:scale-95 transition-all text-white uppercase tracking-widest text-xs">
             {isRegister ? "Registrar nueva cuenta" : "Entrar al Sistema"}

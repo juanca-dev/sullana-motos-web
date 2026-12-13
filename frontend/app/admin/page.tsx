@@ -8,7 +8,7 @@ import {
   ShoppingCart, FileText, Table as TableIcon, History, AlertTriangle
 } from "lucide-react";
 import { toast, Toaster } from "react-hot-toast";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, authHeaders, clearSession, getAuthToken } from "@/lib/api";
 
 // --- REPORTES ---
 import { jsPDF } from "jspdf"; 
@@ -59,14 +59,14 @@ export default function AdminDashboard() {
   }, []);
 
   useEffect(() => {
+    const token = getAuthToken();
     const savedRol = localStorage.getItem("userRol");
     const savedName = localStorage.getItem("userName");
-    
-    if (!savedRol) {
-      // Sin sesión en localStorage: borramos también la cookie. Si la cookie
-      // quedara viva, el middleware devolvería /login -> /admin y se
-      // generaría un bucle infinito de redirecciones.
-      document.cookie = "userRol=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;";
+
+    if (!token || !savedRol) {
+      // Sin JWT o rol en localStorage: limpiamos cookies también para evitar
+      // bucle de redirecciones con proxy.ts.
+      clearSession();
       router.replace("/login");
       return;
     }
@@ -76,10 +76,23 @@ export default function AdminDashboard() {
     audioVenta.current = new Audio("https://assets.mixkit.co/active_storage/sfx/2012/2012-preview.mp3");
   }, [router, cargarProductos]);
 
+  const manejarErrorAuth = (status: number): boolean => {
+    if (status === 401) {
+      clearSession();
+      toast.error("Sesión expirada. Vuelve a iniciar sesión.");
+      router.replace("/login");
+      return true;
+    }
+    if (status === 403) {
+      toast.error("Solo administradores pueden realizar esta acción");
+      return true;
+    }
+    return false;
+  };
+
   const cerrarSesion = () => {
     // 🔒 Limpieza total de sesión
-    document.cookie = "userRol=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;";
-    localStorage.clear();
+    clearSession();
     toast.success("Sesión cerrada correctamente");
     router.push("/");
   };
@@ -89,9 +102,11 @@ export default function AdminDashboard() {
     try {
       const res = await fetch(apiUrl(`/api/productos/${p.id}`), {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ ...p, stock: p.stock - 1 }),
       });
+
+      if (manejarErrorAuth(res.status)) return;
 
       if (res.ok) {
         audioVenta.current?.play();
@@ -123,9 +138,10 @@ export default function AdminDashboard() {
     try {
       const res = await fetch(url, {
         method,
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(form),
       });
+      if (manejarErrorAuth(res.status)) return;
       if (res.ok) {
         toast.success(isEditing ? "¡Actualizado!" : "¡Guardado!");
         setIsEditing(false);
@@ -143,10 +159,21 @@ export default function AdminDashboard() {
 
   const confirmarEliminacion = async () => {
     if (!productToDelete) return;
-    await fetch(apiUrl(`/api/productos/${productToDelete}`), { method: "DELETE" });
-    toast.success("Eliminado");
-    setShowDeleteModal(false);
-    cargarProductos();
+    const res = await fetch(apiUrl(`/api/productos/${productToDelete}`), {
+      method: "DELETE",
+      headers: authHeaders(),
+    });
+    if (manejarErrorAuth(res.status)) {
+      setShowDeleteModal(false);
+      return;
+    }
+    if (res.ok) {
+      toast.success("Eliminado");
+      setShowDeleteModal(false);
+      cargarProductos();
+    } else {
+      toast.error("No se pudo eliminar el repuesto");
+    }
   };
 
   const exportarPDF = () => {
