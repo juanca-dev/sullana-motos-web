@@ -1,0 +1,69 @@
+# =========================================================
+#  Sullana Motos PRO - Monorepo (.NET backend + Next.js frontend)
+#  Las reglas específicas de Next.js viven en frontend/.gitignore
+# =========================================================
+
+# ---------- .NET / Visual Studio ----------
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Ll]og/
+[Ll]ogs/
+artifacts/
+publish/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.userprefs
+*.rsuser
+.vs/
+_ReSharper*/
+*.DotSettings.user
+.idea/
+*.nupkg
+*.snupkg
+**/packages/*
+!**/packages/build/
+project.lock.json
+project.fragment.lock.json
+TestResults/
+[Tt]est[Rr]esult*/
+*.trx
+coverage*.json
+coverage*.xml
+*.coverage
+*.coveragexml
+
+# Secretos locales (.NET user-secrets / overrides)
+appsettings.*.local.json
+appsettings.Local.json
+secrets.json
+
+# ---------- Node / Next.js (respaldo global) ----------
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.env
+.env.*
+!.env.example
+
+# ---------- Sistema operativo / editores ----------
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+*.swp
+*~
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/launch.json

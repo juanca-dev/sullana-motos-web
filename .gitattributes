@@ -1,0 +1,20 @@
+# Normaliza finales de línea en el repo (LF), checkout según SO
+* text=auto
+
+# Scripts de Windows siempre con CRLF
+*.sln     text eol=crlf
+*.csproj  text eol=crlf
+*.ps1     text eol=crlf
+*.cmd     text eol=crlf
+*.bat     text eol=crlf
+
+# Binarios
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.webp binary
+*.pdf  binary
+*.dll  binary
+*.exe  binary

@@ -1,0 +1,354 @@
+"use client";
+import { useState, useEffect, useMemo } from "react";
+import Link from "next/link";
+import Image from "next/image";
+import {
+  Search,
+  Wrench,
+  MapPin,
+  MessageCircle,
+  Bike,
+  Settings,
+  User,
+  X,
+  ShoppingCart,
+} from "lucide-react";
+import { toast, Toaster } from "react-hot-toast"; // ✅ Agregado para las alertas
+
+interface Producto {
+  id: number;
+  nombre: string;
+  precio: number;
+  stock: number;
+  imagenUrl?: string;
+}
+
+export default function LandingPage() {
+  const [productos, setProductos] = useState<Producto[]>([]);
+  const [busqueda, setBusqueda] = useState("");
+
+  // 📅 Estados para Agendamiento
+  const [citaFecha, setCitaFecha] = useState("");
+  const [citaHora, setCitaHora] = useState("13:00");
+
+  // 🚨 Estado para el Modal
+  const [productoSeleccionado, setProductoSeleccionado] =
+    useState<Producto | null>(null);
+
+  useEffect(() => {
+    const cargarProductos = async () => {
+      try {
+        const res = await fetch("http://localhost:5274/api/productos");
+        const data = await res.json();
+        setProductos(data);
+      } catch {
+        console.error("Error conectando con la API");
+      }
+    };
+    cargarProductos();
+  }, []);
+
+  const resultados = useMemo(() => {
+    if (busqueda.trim() === "") return [];
+    return productos
+      .filter((p) => p.nombre.toLowerCase().includes(busqueda.toLowerCase()))
+      .slice(0, 8);
+  }, [busqueda, productos]);
+
+  // 📲 Consultar Repuesto por WhatsApp
+  const consultarWhatsApp = (p: Producto) => {
+    const telefono = "51937389454"; // 👈 Cambia por tu número real
+    const mensaje = encodeURIComponent(
+      `SOLICITUD DE MANTENIMIENTO\n\nHola Sullana Motos, deseo separar una cita para mi moto:\n\nFecha: ${citaFecha}\nHora: ${citaHora}\n\n¿Me podrían confirmar si tienen espacio disponible?`,
+    );
+    window.open(`https://wa.me/${telefono}?text=${mensaje}`, "_blank");
+  };
+
+  const abrirMapa = () => {
+    // 📍 Reemplaza con tu ubicación real o nombre de negocio en Google Maps
+    const direccion = encodeURIComponent("Sullana, Piura, Peru");
+    window.open(
+      `https://www.google.com/maps/search/?api=1&query=${direccion}`,
+      "_blank",
+    );
+  };
+
+  const enviarMensajeGeneral = () => {
+    const telefono = "51900000000"; // Tu número real
+    const mensaje = encodeURIComponent(
+      "Hola Sullana Motos, estoy viendo su página web y me gustaría hacer una consulta.",
+    );
+    window.open(`https://wa.me/${telefono}?text=${mensaje}`, "_blank");
+  };
+
+  // 🔧 Agendar Cita por WhatsApp
+  const agendarCitaWhatsApp = () => {
+    if (!citaFecha) {
+      toast.error("Por favor, selecciona una fecha");
+      return;
+    }
+
+    const telefono = "51937389454"; // 👈 Cambia por tu número real
+    const mensaje = encodeURIComponent(
+      `🔧 *SOLICITUD DE MANTENIMIENTO*\n\nHola Sullana Motos, deseo separar una cita para mi moto:\n\n📅 *Fecha:* ${citaFecha}\n⏰ *Hora:* ${citaHora}\n\n¿Me podrían confirmar si tienen espacio disponible?`,
+    );
+    window.open(`https://wa.me/${telefono}?text=${mensaje}`, "_blank");
+  };
+
+  return (
+    <main className="min-h-screen bg-[#0a0e17] text-white font-sans selection:bg-orange-500 relative">
+      <Toaster />
+
+      {/* 1. MODAL POPUP */}
+      {productoSeleccionado && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-md transition-all duration-500"
+          onClick={() => setProductoSeleccionado(null)}
+        >
+          <div
+            className="bg-[#1c212e] border border-white/10 w-full max-w-2xl rounded-[3rem] overflow-hidden shadow-2xl animate-modal relative flex flex-col md:flex-row"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              onClick={() => setProductoSeleccionado(null)}
+              className="absolute top-5 right-5 z-50 bg-white/5 hover:bg-orange-600 p-2 rounded-full text-white/50 hover:text-white transition-all border border-white/10"
+            >
+              <X size={20} />
+            </button>
+
+            <div className="relative w-full md:w-1/2 h-72 md:h-[450px] bg-black">
+              <Image
+                src={
+                  productoSeleccionado.imagenUrl ||
+                  "https://img.freepik.com/vector-premium/icono-neumatico-moto_43605-2070.jpg"
+                }
+                alt={productoSeleccionado.nombre}
+                fill
+                className="object-cover"
+                unoptimized
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#1c212e] via-transparent to-transparent"></div>
+            </div>
+
+            <div className="p-10 md:w-1/2 flex flex-col justify-center">
+              <span className="text-orange-500 font-black text-[9px] tracking-[0.4em] uppercase mb-4 block">
+                Sullana Motos Pro
+              </span>
+              <h3 className="text-3xl font-black uppercase italic leading-[0.9] mb-4 text-white tracking-tighter">
+                {productoSeleccionado.nombre}
+              </h3>
+              <div className="flex items-baseline gap-2 mb-8">
+                <span className="text-4xl font-black text-white">
+                  S/. {productoSeleccionado.precio}
+                </span>
+              </div>
+              <button
+                onClick={() => consultarWhatsApp(productoSeleccionado)}
+                className="w-full bg-orange-600 hover:bg-orange-500 text-white py-5 rounded-2xl font-black uppercase text-[11px] tracking-[0.2em] flex items-center justify-center gap-3 transition-all shadow-xl shadow-orange-900/40"
+              >
+                <MessageCircle size={20} /> Consultar por WhatsApp
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* HEADER */}
+      <header className="border-b border-gray-800 bg-[#0a0e17]">
+        <nav className="max-w-7xl mx-auto px-6 py-4 flex justify-between items-center">
+          <Link href="/" className="flex items-center gap-2 group">
+            <div className="bg-orange-600 p-2 rounded-xl group-hover:scale-110 transition-transform">
+              <Bike size={20} className="text-white" />
+            </div>
+            <span className="text-lg font-black uppercase tracking-tighter italic">
+              Sullana Motos
+            </span>
+          </Link>
+          <Link
+            href="/login"
+            className="text-gray-400 hover:text-white transition-all hover:scale-110"
+          >
+            <User size={22} />
+          </Link>
+        </nav>
+      </header>
+
+      {/* HERO SECTION */}
+      <section className="relative bg-black h-[550px] flex items-center overflow-hidden text-white">
+        <div className="absolute inset-0 bg-[url('https://images.unsplash.com/photo-1558981806-ec527fa84c39?q=80&w=2000')] bg-cover bg-center opacity-40"></div>
+        <div className="absolute inset-0 bg-gradient-to-r from-[#0a0e17] via-[#0a0e17]/80 to-transparent z-10"></div>
+        <div className="max-w-7xl mx-auto px-6 w-full relative z-20">
+          <div className="max-w-xl">
+            <h1 className="text-7xl font-black leading-[0.85] mb-4 uppercase tracking-tighter italic">
+              SULLANA <br /> <span className="text-orange-500">MOTOS</span>
+            </h1>
+            <h2 className="text-xl font-bold mb-6 uppercase tracking-tight">
+              TU TALLER Y REPUESTOS EN SULLANA
+            </h2>
+            <Link
+              href="/login"
+              className="bg-orange-600 hover:bg-orange-500 text-white px-10 py-4 rounded-full font-black uppercase text-xs tracking-widest transition-all"
+            >
+              Ver Catálogo Online
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      {/* BLOQUE DE TARJETAS */}
+      <section className="max-w-7xl mx-auto px-6 -mt-20 relative z-30 pb-20">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+          {/* Tarjeta 1: Catálogo */}
+          <div className="bg-[#1a1f2e] p-8 rounded-[2.5rem] border border-gray-800 shadow-2xl flex flex-col gap-6">
+            <div className="flex items-center gap-4">
+              <div className="bg-orange-950/50 p-3 rounded-2xl border border-orange-800/30">
+                <Search size={24} className="text-orange-500" />
+              </div>
+              <h3 className="text-sm font-black uppercase tracking-tight leading-tight text-white">
+                Catálogo de <br /> Repuestos
+              </h3>
+            </div>
+            <div className="relative">
+              <input
+                type="text"
+                placeholder="Buscar repuesto..."
+                value={busqueda}
+                onChange={(e) => setBusqueda(e.target.value)}
+                className="w-full bg-[#0a0e17] border border-gray-800 p-4 pl-12 rounded-2xl text-xs outline-none focus:border-orange-500 transition-all text-white"
+              />
+              <Search
+                size={16}
+                className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-600"
+              />
+            </div>
+            <div className="grid grid-cols-4 gap-3 min-h-[140px]">
+              {resultados.length > 0
+                ? resultados.map((p) => (
+                    <div
+                      key={p.id}
+                      onClick={() => setProductoSeleccionado(p)}
+                      className="bg-[#0a0e17] border border-gray-800 rounded-xl overflow-hidden aspect-square flex items-center justify-center hover:border-orange-500 transition-all relative group cursor-pointer"
+                    >
+                      <Image
+                        src={
+                          p.imagenUrl ||
+                          "https://img.freepik.com/vector-premium/icono-neumatico-moto_43605-2070.jpg"
+                        }
+                        alt={p.nombre}
+                        fill
+                        className="object-cover opacity-70 group-hover:opacity-100 transition-opacity"
+                        unoptimized
+                      />
+                      <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity z-10">
+                        <ShoppingCart size={16} className="text-orange-500" />
+                      </div>
+                    </div>
+                  ))
+                : [1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+                    <div
+                      key={i}
+                      className="bg-[#0a0e17] border border-gray-800 rounded-xl p-3 flex items-center justify-center opacity-40"
+                    >
+                      <Settings size={18} className="text-gray-700" />
+                    </div>
+                  ))}
+            </div>
+          </div>
+
+          {/* Tarjeta 2: Agendar Mantenimiento (CORREGIDA) */}
+          <div className="bg-[#1a1f2e] p-8 rounded-[2.5rem] border border-gray-800 shadow-2xl flex flex-col gap-6">
+            <div className="flex items-center gap-4">
+              <div className="bg-orange-950/50 p-3 rounded-2xl border border-orange-800/30">
+                <Wrench size={24} className="text-orange-500" />
+              </div>
+              <h3 className="text-sm font-black uppercase tracking-tight leading-tight text-white">
+                Agendar <br /> Mantenimiento
+              </h3>
+            </div>
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <label className="text-[9px] font-bold text-gray-600 uppercase ml-2">
+                  Fecha
+                </label>
+                <input
+                  type="date"
+                  value={citaFecha}
+                  onChange={(e) => setCitaFecha(e.target.value)}
+                  className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[9px] font-bold text-gray-600 uppercase ml-2">
+                  Hora
+                </label>
+                <input
+                  type="time"
+                  value={citaHora}
+                  onChange={(e) => setCitaHora(e.target.value)}
+                  className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500"
+                />
+              </div>
+              <button
+                onClick={agendarCitaWhatsApp}
+                className="w-full bg-orange-600 hover:bg-orange-500 text-white py-4 rounded-2xl font-black uppercase text-[10px] tracking-widest transition-all shadow-lg shadow-orange-900/20"
+              >
+                Agendar Cita
+              </button>
+            </div>
+          </div>
+
+          {/* Tarjeta 3: Ubicación */}
+          {/* Tarjeta 3: Ubicación y Contacto (FINALIZADA) */}
+          {/* Tarjeta 3: Ubicación y Contacto (MAPA REAL SULLANA) */}
+          <div className="bg-[#1a1f2e] p-8 rounded-[2.5rem] border border-gray-800 shadow-2xl flex flex-col gap-6">
+            <div className="flex items-center justify-between text-white">
+              <div className="flex items-center gap-4">
+                <div className="bg-orange-950/50 p-3 rounded-2xl border border-orange-800/30">
+                  <MapPin size={24} className="text-orange-500" />
+                </div>
+                <h3 className="text-sm font-black uppercase tracking-tight leading-tight">
+                  Ubicación y <br /> Contacto
+                </h3>
+              </div>
+              <button onClick={enviarMensajeGeneral} className="hover:scale-110 transition-transform">
+                <MessageCircle size={28} className="text-green-500 animate-bounce" />
+              </button>
+            </div>
+
+            {/* Contenedor del Mapa con Filtro Dark Mode */}
+            <div className="relative w-full h-44 rounded-3xl overflow-hidden border border-gray-800 group shadow-inner bg-black">
+              <iframe
+                src="https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d53416.10333250754!2d-80.73421932311459!3d-4.9142233177371!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x9035fbc9c0351851%3A0xdcd0321c3322ccb2!2sSullana!5e1!3m2!1ses!2spe!4v1774942864422!5m2!1ses!2spe"
+                width="100%"
+                height="100%"
+                style={{ 
+                  border: 0, 
+                  filter: 'grayscale(100%) invert(92%) contrast(83%) brightness(95%) hue-rotate(180deg)' 
+                }}
+                allowFullScreen={true}
+                loading="lazy"
+                referrerPolicy="no-referrer-when-downgrade"
+                className="opacity-60 group-hover:opacity-100 transition-opacity duration-700 ease-in-out"
+              ></iframe>
+              {/* Overlay para suavizar el scroll sobre el mapa */}
+              <div className="absolute inset-0 pointer-events-none ring-1 ring-inset ring-white/5 rounded-3xl"></div>
+            </div>
+
+            <button 
+              onClick={enviarMensajeGeneral}
+              className="w-full bg-orange-600 hover:bg-orange-500 text-white py-4 rounded-2xl font-black uppercase text-[10px] tracking-widest transition-all shadow-lg shadow-orange-900/20 active:scale-95"
+            >
+              Enviar Mensaje
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <footer className="py-10 border-t border-gray-900 text-center">
+        <p className="text-[9px] text-gray-700 font-bold uppercase tracking-[0.6em]">
+          Sullana Motos © 2026
+        </p>
+      </footer>
+    </main>
+  );
+}

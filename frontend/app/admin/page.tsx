@@ -1,0 +1,315 @@
+"use client";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { useRouter } from "next/navigation";
+import Image from "next/image";
+import { 
+  Plus, Trash2, Package, LogOut, Bike, 
+  RefreshCcw, Pencil, Search,
+  ShoppingCart, FileText, Table as TableIcon, History, AlertTriangle
+} from "lucide-react";
+import { toast, Toaster } from "react-hot-toast";
+
+// --- REPORTES ---
+import { jsPDF } from "jspdf"; 
+import autoTable from "jspdf-autotable"; 
+import * as XLSX from "xlsx";
+
+// --- INTERFACES ---
+interface Producto {
+  id: number;
+  nombre: string;
+  precio: number;
+  stock: number;
+  imagenUrl?: string;
+}
+
+interface Venta {
+  id: string;
+  nombre: string;
+  hora: string;
+  total: number;
+}
+
+export default function AdminDashboard() {
+  const [productos, setProductos] = useState<Producto[]>([]);
+  const [ventasRecientes, setVentasRecientes] = useState<Venta[]>([]);
+  const [busqueda, setBusqueda] = useState("");
+  const [usuario, setUsuario] = useState({ nombre: "", rol: "" });
+  const [form, setForm] = useState({ id: 0, nombre: "", precio: 0, stock: 0, imagenUrl: "" });
+  const [isEditing, setIsEditing] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [productToDelete, setProductToDelete] = useState<number | null>(null);
+
+  const router = useRouter();
+  const audioVenta = useRef<HTMLAudioElement | null>(null);
+
+  // KPIs
+  const totalItems = productos.length;
+  const valorAlmacen = productos.reduce((acc, p) => acc + (p.precio * p.stock), 0);
+  const cajaDelDia = ventasRecientes.reduce((acc, v) => acc + v.total, 0);
+  const alertasStock = productos.filter(p => p.stock < 5).length;
+
+  const cargarProductos = useCallback(async () => {
+    try {
+      const res = await fetch("http://localhost:5274/api/productos");
+      const data = await res.json();
+      setProductos(data);
+    } catch { toast.error("Error de conexión"); }
+  }, []);
+
+  useEffect(() => {
+    const savedRol = localStorage.getItem("userRol");
+    const savedName = localStorage.getItem("userName");
+    
+    if (!savedRol) {
+      router.push("/login");
+      return;
+    }
+
+    setUsuario({ nombre: savedName || "Usuario", rol: savedRol });
+    cargarProductos();
+    audioVenta.current = new Audio("https://assets.mixkit.co/active_storage/sfx/2012/2012-preview.mp3");
+  }, [router, cargarProductos]);
+
+  const cerrarSesion = () => {
+    // 🔒 Limpieza total de sesión
+    document.cookie = "userRol=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;";
+    localStorage.clear();
+    toast.success("Sesión cerrada correctamente");
+    router.push("/");
+  };
+
+  const realizarVenta = async (p: Producto) => {
+    if (p.stock <= 0) return toast.error("¡Sin Stock!");
+    try {
+      const res = await fetch(`http://localhost:5274/api/productos/${p.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...p, stock: p.stock - 1 }),
+      });
+
+      if (res.ok) {
+        audioVenta.current?.play();
+        const ahora = new Date();
+        const nuevaVenta: Venta = {
+          // eslint-disable-next-line react-hooks/purity
+          id: `v-${ahora.getTime()}-${Math.floor(Math.random() * 1000)}`,
+          nombre: p.nombre,
+          hora: ahora.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          total: p.precio
+        };
+        setVentasRecientes(prev => [nuevaVenta, ...prev].slice(0, 5));
+        toast.success(`Venta: ${p.nombre} 💰`);
+        cargarProductos();
+      }
+    } catch { toast.error("Error en la venta"); }
+  };
+
+  const prepararEdicion = (p: Producto) => {
+    setForm({ id: p.id, nombre: p.nombre, precio: p.precio, stock: p.stock, imagenUrl: p.imagenUrl || "" });
+    setIsEditing(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const guardarProducto = async () => {
+    if (!form.nombre || form.precio <= 0) return toast.error("Datos inválidos");
+    const url = isEditing ? `http://localhost:5274/api/productos/${form.id}` : "http://localhost:5274/api/productos";
+    const method = isEditing ? "PUT" : "POST";
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(form),
+      });
+      if (res.ok) {
+        toast.success(isEditing ? "¡Actualizado!" : "¡Guardado!");
+        setIsEditing(false);
+        setForm({ id: 0, nombre: "", precio: 0, stock: 0, imagenUrl: "" });
+        cargarProductos();
+      }
+    } catch { toast.error("Error al guardar"); }
+  };
+
+  const abrirModalEliminar = (id: number) => {
+    if (usuario.rol !== "admin") return toast.error("Solo administradores pueden eliminar");
+    setProductToDelete(id);
+    setShowDeleteModal(true);
+  };
+
+  const confirmarEliminacion = async () => {
+    if (!productToDelete) return;
+    await fetch(`http://localhost:5274/api/productos/${productToDelete}`, { method: "DELETE" });
+    toast.success("Eliminado");
+    setShowDeleteModal(false);
+    cargarProductos();
+  };
+
+  const exportarPDF = () => {
+    const doc = new jsPDF();
+    doc.text("SULLANA MOTOS PRO - REPORTE", 14, 20);
+    autoTable(doc, {
+      startY: 25,
+      head: [['ID', 'REPUESTO', 'PRECIO', 'STOCK']],
+      body: productos.map(p => [p.id, p.nombre, `S/. ${p.precio}`, p.stock]),
+      headStyles: { fillColor: [234, 88, 12] }
+    });
+    doc.save("SULLANA MOTOS PRO - REPORTE DE INVENTARIO");
+  };
+
+  const exportarExcel = () => {
+    const ws = XLSX.utils.json_to_sheet(productos);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Stock");
+    XLSX.writeFile(wb, "Inventario.xlsx");
+  };
+
+  const productosFiltrados = productos.filter(p => 
+    p.nombre.toLowerCase().includes(busqueda.toLowerCase())
+  );
+
+  return (
+    <main className="min-h-screen bg-[#0a0e17] text-white p-6 font-sans relative">
+      <Toaster />
+
+      {/* --- MODAL ELIMINAR --- */}
+      {showDeleteModal && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="bg-[#161b22] border border-gray-800 w-full max-w-sm rounded-[2.5rem] p-8 shadow-2xl animate-in zoom-in duration-200">
+            <div className="flex flex-col items-center text-center">
+              <div className="bg-red-500/20 p-4 rounded-2xl mb-4"><Trash2 size={32} className="text-red-500" /></div>
+              <h3 className="text-xl font-black uppercase italic mb-2 tracking-tighter text-orange-500">¿Borrar Repuesto?</h3>
+              <p className="text-[10px] text-gray-400 mb-8 uppercase font-bold tracking-widest">Esta acción es permanente</p>
+              <div className="grid grid-cols-2 gap-3 w-full">
+                <button onClick={() => setShowDeleteModal(false)} className="py-3 bg-gray-800 rounded-xl font-bold text-[10px] uppercase">Cancelar</button>
+                <button onClick={confirmarEliminacion} className="py-3 bg-red-600 rounded-xl font-bold text-[10px] uppercase shadow-lg shadow-red-900/20">Eliminar</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- HEADER --- */}
+      <header className="flex justify-between items-center mb-10 bg-[#161b22] p-6 rounded-3xl border border-gray-800 shadow-xl">
+        <div className="flex items-center gap-4">
+          <div className="bg-orange-600 p-3 rounded-2xl shadow-lg shadow-orange-900/40"><Bike size={24} /></div>
+          <div>
+            <h1 className="text-xl font-black uppercase italic tracking-tighter text-orange-500">SULLANA MOTOS PRO</h1>
+            <p className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">
+              {usuario.nombre} • <span className="text-orange-400">{usuario.rol}</span>
+            </p>
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <button onClick={exportarPDF} className="p-2 bg-red-600/10 text-red-500 border border-red-600/20 rounded-xl hover:bg-red-600 hover:text-white transition-all"><FileText size={18}/></button>
+          <button onClick={exportarExcel} className="p-2 bg-green-600/10 text-green-500 border border-green-600/20 rounded-xl hover:bg-green-600 hover:text-white transition-all"><TableIcon size={18}/></button>
+          
+          {/* 🚪 BOTÓN SALIR RESTAURADO */}
+          <button 
+            onClick={cerrarSesion} 
+            className="p-2 bg-gray-800 text-gray-400 rounded-xl border border-gray-700 hover:bg-red-600 hover:text-white transition-all"
+            title="Cerrar Sesión"
+          >
+            <LogOut size={18}/>
+          </button>
+        </div>
+      </header>
+
+      {/* --- KPIS DASHBOARD --- */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-10">
+        <div className="bg-[#161b22] p-6 rounded-[2rem] border-b-4 border-blue-500 shadow-xl">
+          <p className="text-[10px] font-black uppercase text-gray-400 mb-2 flex items-center gap-2"><Package size={12}/> Total Items</p>
+          <p className="text-3xl font-black">{totalItems}</p>
+        </div>
+        <div className="bg-[#161b22] p-6 rounded-[2rem] border-b-4 border-green-500 shadow-xl">
+          <p className="text-[10px] font-black uppercase text-gray-400 mb-2 flex items-center gap-2"><TableIcon size={12}/> Valor Almacén</p>
+          <p className="text-3xl font-black text-green-500">S/ {valorAlmacen.toLocaleString()}</p>
+        </div>
+        <div className="bg-[#161b22] p-6 rounded-[2rem] border-b-4 border-yellow-500 shadow-xl">
+          <p className="text-[10px] font-black uppercase text-gray-400 mb-2 flex items-center gap-2"><ShoppingCart size={12}/> Caja del Día</p>
+          <p className="text-3xl font-black text-yellow-500">S/ {cajaDelDia.toFixed(2)}</p>
+        </div>
+        <div className="bg-[#161b22] p-6 rounded-[2rem] border-b-4 border-red-500 shadow-xl">
+          <p className="text-[10px] font-black uppercase text-gray-400 mb-2 flex items-center gap-2"><AlertTriangle size={12}/> Alertas Stock</p>
+          <p className="text-3xl font-black text-red-500">{alertasStock}</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
+        <div className="space-y-6">
+          <section className={`p-8 rounded-[2.5rem] border transition-all ${isEditing ? 'border-blue-500 bg-blue-900/10' : 'border-gray-800 bg-[#161b22]'}`}>
+            <h3 className="text-sm font-black uppercase mb-6 flex items-center gap-2">
+              {isEditing ? <Pencil size={16}/> : <Plus size={16}/>} {isEditing ? "Editar" : "Nuevo"}
+            </h3>
+            <div className="space-y-4">
+              <input placeholder="Nombre" className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={form.nombre} onChange={e=>setForm({...form, nombre: e.target.value})} />
+              <div className="grid grid-cols-2 gap-4">
+                <input type="number" placeholder="Precio" className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={form.precio || ""} onChange={e=>setForm({...form, precio: parseFloat(e.target.value)})} />
+                <input type="number" placeholder="Stock" className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={form.stock || ""} onChange={e=>setForm({...form, stock: parseInt(e.target.value)})} />
+              </div>
+              <input placeholder="URL Imagen" className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={form.imagenUrl} onChange={e=>setForm({...form, imagenUrl: e.target.value})} />
+              <button onClick={guardarProducto} className={`w-full py-4 rounded-2xl font-black uppercase text-[10px] transition-all ${isEditing ? 'bg-blue-600' : 'bg-orange-600 shadow-xl'}`}>
+                {isEditing ? "Actualizar" : "Guardar en Stock"}
+              </button>
+              {isEditing && <button onClick={()=>{setIsEditing(false); setForm({id:0,nombre:"",precio:0,stock:0,imagenUrl:""})}} className="w-full text-xs text-gray-500 underline mt-2">Cancelar</button>}
+            </div>
+          </section>
+
+          <section className="bg-[#161b22] p-6 rounded-[2.5rem] border border-gray-800 shadow-xl">
+            <h3 className="text-[10px] font-black uppercase text-orange-500 mb-6 flex items-center gap-2">
+              <History size={14} /> Ventas Recientes
+            </h3>
+            <div className="space-y-3">
+              {ventasRecientes.length === 0 ? <p className="text-[10px] text-gray-600 italic text-center py-4">Sin ventas...</p> : 
+                ventasRecientes.map(venta => (
+                  <div key={venta.id} className="bg-[#0a0e17] p-4 rounded-2xl border border-gray-800 flex justify-between items-center transition-all hover:border-orange-500/30">
+                    <div><p className="text-[10px] font-bold text-white leading-tight">{venta.nombre}</p><p className="text-[9px] text-gray-500">{venta.hora}</p></div>
+                    <p className="text-orange-500 font-black text-xs">S/ {venta.total.toFixed(2)}</p>
+                  </div>
+                ))
+              }
+            </div>
+          </section>
+        </div>
+
+        <section className="lg:col-span-3 bg-[#161b22] rounded-[2.5rem] border border-gray-800 shadow-xl overflow-hidden h-fit">
+          <div className="p-8 border-b border-gray-800 flex flex-col md:flex-row justify-between items-center gap-6 bg-[#1c2128]">
+            <div className="flex items-center gap-4">
+              <button onClick={cargarProductos} className="p-3 bg-[#0a0e17] rounded-xl text-gray-500 hover:text-white transition-all"><RefreshCcw size={18}/></button>
+              <div className="relative w-72">
+                <input placeholder="Buscar repuesto..." className="w-full bg-[#0a0e17] border border-gray-800 p-3 pl-12 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={busqueda} onChange={e=>setBusqueda(e.target.value)} />
+                <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-600" />
+              </div>
+            </div>
+          </div>
+          
+          <div className="overflow-x-auto p-4">
+            <table className="w-full text-left">
+              <thead className="bg-[#0a0e17] text-[10px] text-gray-500 uppercase font-black">
+                <tr><th className="p-6 text-center">VISTA</th><th className="p-6">REPUESTO</th><th className="p-6">PRECIO</th><th className="p-6">STOCK</th><th className="p-6 text-center">ACCIONES</th></tr>
+              </thead>
+              <tbody>
+                {productosFiltrados.map(p => (
+                  <tr key={p.id} className="border-b border-gray-800/30 hover:bg-white/5 transition-all group font-sans">
+                    <td className="p-4 text-center">
+                      <div className="relative w-14 h-14 mx-auto">
+                        <Image src={p.imagenUrl || "https://img.freepik.com/vector-premium/icono-neumatico-moto_43605-2070.jpg"} alt="img" fill className="object-cover rounded-2xl border-2 border-gray-800 group-hover:border-orange-500 transition-all" unoptimized />
+                      </div>
+                    </td>
+                    <td className="p-4 font-bold text-gray-200">{p.nombre}</td>
+                    <td className="p-4 text-orange-500 font-bold text-sm">S/. {p.precio.toFixed(2)}</td>
+                    <td className={`p-4 font-black ${p.stock < 5 ? 'text-red-500' : 'text-green-500'}`}>{p.stock} UNID</td>
+                    <td className="p-4 flex justify-center gap-3">
+                      <button onClick={()=>realizarVenta(p)} className="p-3 bg-orange-600/20 text-orange-500 rounded-xl hover:bg-orange-600 hover:text-white transition-all shadow-lg" title="Vender 1 unidad"><ShoppingCart size={16}/></button>
+                      <button onClick={()=>prepararEdicion(p)} className="p-3 bg-blue-600/20 text-blue-400 rounded-xl hover:bg-blue-600 hover:text-white transition-all"><Pencil size={16}/></button>
+                      <button onClick={()=>abrirModalEliminar(p.id)} className="p-3 bg-red-600/20 text-red-400 rounded-xl hover:bg-red-600 hover:text-white transition-all"><Trash2 size={16}/></button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+}
