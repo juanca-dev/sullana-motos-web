@@ -1,7 +1,9 @@
 "use client";
 
 import Image from "next/image";
-import { X, Trash2, MessageCircle, ShoppingBag, Plus, Minus } from "lucide-react";
+import { X, Trash2, MessageCircle, ShoppingBag, Plus, Minus, FileDown } from "lucide-react";
+import { toast } from "react-hot-toast";
+import { descargarProformaRepuestos } from "@/lib/proformaPdf";
 
 export interface ItemCotizacion {
   id: number;
@@ -164,6 +166,16 @@ export default function CarritoCotizacion({
               className="w-full bg-green-600 hover:bg-green-500 text-white py-4 rounded-2xl font-black uppercase text-[10px] tracking-widest flex items-center justify-center gap-2 transition-all shadow-lg shadow-green-950/40 cursor-pointer"
             >
               <MessageCircle size={18} /> Enviar Pedido por WhatsApp
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const cod = descargarProformaRepuestos(items);
+                toast.success(`Proforma ${cod} descargada en PDF`);
+              }}
+              className="w-full bg-white/5 hover:bg-orange-600/20 border border-gray-800 hover:border-orange-500/50 text-gray-200 hover:text-orange-400 py-3.5 rounded-2xl font-black uppercase text-[10px] tracking-widest flex items-center justify-center gap-2 transition-all cursor-pointer"
+            >
+              <FileDown size={16} /> Descargar Proforma PDF
             </button>
             <button
               type="button"

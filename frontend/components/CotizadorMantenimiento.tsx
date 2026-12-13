@@ -9,8 +9,10 @@ import {
   Calendar,
   Sparkles,
   Bike,
+  FileDown,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
+import { descargarProformaMantenimiento } from "@/lib/proformaPdf";
 
 interface TipoMoto {
   id: string;
@@ -135,6 +137,20 @@ export default function CotizadorMantenimiento({
     onEnviarWhatsApp(
       `🛠️ *COTIZACIÓN DE MANTENIMIENTO*\n\nHola Sullana Motos, armé esta cotización en su web:\n\n🏍️ *Tipo de moto:* ${tipoActual.nombre}\n📋 *Servicios:*\n${detalle}\n\n💰 *Estimado web:* S/. ${totalEstimado.toFixed(2)}\n⏱️ *Tiempo aprox.:* ${formatearTiempo(minutosTotales)}\n\n¿Me confirman disponibilidad y precio final?`
     );
+  };
+
+  const descargarPdf = () => {
+    if (items.length === 0) {
+      toast.error("Selecciona al menos un servicio para generar la proforma");
+      return;
+    }
+    const cod = descargarProformaMantenimiento({
+      tipoMoto: tipoActual.nombre,
+      tiempoAprox: formatearTiempo(minutosTotales),
+      servicios: items,
+      totalEstimado,
+    });
+    toast.success(`Proforma ${cod} descargada en PDF`);
   };
 
   const agendarEsteServicio = () => {
@@ -309,13 +325,22 @@ export default function CotizadorMantenimiento({
               >
                 <MessageCircle size={16} /> Cotizar por WhatsApp
               </button>
-              <button
-                type="button"
-                onClick={agendarEsteServicio}
-                className="w-full bg-white/5 hover:bg-white/10 border border-gray-800 text-gray-300 hover:text-white py-3.5 rounded-2xl font-black uppercase text-[10px] tracking-widest flex items-center justify-center gap-2 transition-all cursor-pointer"
-              >
-                <Calendar size={14} /> Pasar a Agendar Cita
-              </button>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={descargarPdf}
+                  className="w-full bg-white/5 hover:bg-orange-600/20 border border-gray-800 hover:border-orange-500/50 text-gray-300 hover:text-orange-400 py-3.5 rounded-2xl font-black uppercase text-[10px] tracking-widest flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <FileDown size={14} /> Proforma PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={agendarEsteServicio}
+                  className="w-full bg-white/5 hover:bg-white/10 border border-gray-800 text-gray-300 hover:text-white py-3.5 rounded-2xl font-black uppercase text-[10px] tracking-widest flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Calendar size={14} /> Agendar Cita
+                </button>
+              </div>
             </div>
           </div>
         </div>
