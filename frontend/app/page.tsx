@@ -1,7 +1,8 @@
 "use client";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { apiUrl } from "@/lib/api";
 import {
   Search,
   Wrench,
@@ -52,10 +53,18 @@ export default function LandingPage() {
   const [productoSeleccionado, setProductoSeleccionado] =
     useState<Producto | null>(null);
 
+  const buscadorRef = useRef<HTMLInputElement | null>(null);
+
+  const irAlCatalogo = () => {
+    const el = document.getElementById("catalogo");
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(() => buscadorRef.current?.focus({ preventScroll: true }), 450);
+  };
+
   useEffect(() => {
     const cargarProductos = async () => {
       try {
-        const res = await fetch("http://localhost:5274/api/productos");
+        const res = await fetch(apiUrl("/api/productos"));
         const data = await res.json();
         setProductos(data);
       } catch {
@@ -226,12 +235,13 @@ export default function LandingPage() {
             <h2 className="text-xl font-bold mb-6 uppercase tracking-tight">
               TU TALLER Y REPUESTOS EN SULLANA
             </h2>
-            <Link
-              href="/login"
-              className="bg-orange-600 hover:bg-orange-500 text-white px-10 py-4 rounded-full font-black uppercase text-xs tracking-widest transition-all"
+            <button
+              type="button"
+              onClick={irAlCatalogo}
+              className="bg-orange-600 hover:bg-orange-500 text-white px-10 py-4 rounded-full font-black uppercase text-xs tracking-widest transition-all cursor-pointer"
             >
               Ver Catálogo Online
-            </Link>
+            </button>
           </div>
         </div>
       </section>
@@ -240,7 +250,10 @@ export default function LandingPage() {
       <section className="max-w-7xl mx-auto px-6 -mt-20 relative z-30 pb-20">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
           {/* Tarjeta 1: Catálogo */}
-          <div className="bg-[#1a1f2e] p-8 rounded-[2.5rem] border border-gray-800 shadow-2xl flex flex-col gap-6">
+          <div
+            id="catalogo"
+            className="bg-[#1a1f2e] p-8 rounded-[2.5rem] border border-gray-800 shadow-2xl flex flex-col gap-6 scroll-mt-24"
+          >
             <div className="flex items-center gap-4">
               <div className="bg-orange-950/50 p-3 rounded-2xl border border-orange-800/30">
                 <Search size={24} className="text-orange-500" />
@@ -251,6 +264,7 @@ export default function LandingPage() {
             </div>
             <div className="relative">
               <input
+                ref={buscadorRef}
                 type="text"
                 placeholder="Buscar repuesto..."
                 value={busqueda}

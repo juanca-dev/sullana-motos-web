@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { toast, Toaster } from "react-hot-toast";
 import Link from "next/link";
 import { Bike } from "lucide-react";
+import { apiUrl } from "@/lib/api";
 
 export default function LoginPage() {
   const [isRegister, setIsRegister] = useState(false);
@@ -16,11 +17,10 @@ export default function LoginPage() {
       return;
     }
 
-    const urlBase = "http://localhost:5274"; 
     const endpoint = isRegister ? "/api/auth/register" : "/api/auth/login";
 
     try {
-      const res = await fetch(`${urlBase}${endpoint}`, {
+      const res = await fetch(apiUrl(endpoint), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),

@@ -8,6 +8,7 @@ import {
   ShoppingCart, FileText, Table as TableIcon, History, AlertTriangle
 } from "lucide-react";
 import { toast, Toaster } from "react-hot-toast";
+import { apiUrl } from "@/lib/api";
 
 // --- REPORTES ---
 import { jsPDF } from "jspdf"; 
@@ -51,7 +52,7 @@ export default function AdminDashboard() {
 
   const cargarProductos = useCallback(async () => {
     try {
-      const res = await fetch("http://localhost:5274/api/productos");
+      const res = await fetch(apiUrl("/api/productos"));
       const data = await res.json();
       setProductos(data);
     } catch { toast.error("Error de conexión"); }
@@ -86,7 +87,7 @@ export default function AdminDashboard() {
   const realizarVenta = async (p: Producto) => {
     if (p.stock <= 0) return toast.error("¡Sin Stock!");
     try {
-      const res = await fetch(`http://localhost:5274/api/productos/${p.id}`, {
+      const res = await fetch(apiUrl(`/api/productos/${p.id}`), {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...p, stock: p.stock - 1 }),
@@ -117,7 +118,7 @@ export default function AdminDashboard() {
 
   const guardarProducto = async () => {
     if (!form.nombre || form.precio <= 0) return toast.error("Datos inválidos");
-    const url = isEditing ? `http://localhost:5274/api/productos/${form.id}` : "http://localhost:5274/api/productos";
+    const url = isEditing ? apiUrl(`/api/productos/${form.id}`) : apiUrl("/api/productos");
     const method = isEditing ? "PUT" : "POST";
     try {
       const res = await fetch(url, {
@@ -142,7 +143,7 @@ export default function AdminDashboard() {
 
   const confirmarEliminacion = async () => {
     if (!productToDelete) return;
-    await fetch(`http://localhost:5274/api/productos/${productToDelete}`, { method: "DELETE" });
+    await fetch(apiUrl(`/api/productos/${productToDelete}`), { method: "DELETE" });
     toast.success("Eliminado");
     setShowDeleteModal(false);
     cargarProductos();
