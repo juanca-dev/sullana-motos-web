@@ -13,8 +13,14 @@ import {
   User,
   X,
   ShoppingCart,
+  ShoppingBag,
+  Plus,
 } from "lucide-react";
 import { toast, Toaster } from "react-hot-toast"; // ✅ Agregado para las alertas
+import CotizadorMantenimiento from "@/components/CotizadorMantenimiento";
+import CarritoCotizacion, {
+  type ItemCotizacion,
+} from "@/components/CarritoCotizacion";
 
 // 📞 Número único de WhatsApp del taller (formato internacional, sin +)
 const TELEFONO_WHATSAPP = "51937389454";
@@ -59,6 +65,92 @@ export default function LandingPage() {
   const [productoSeleccionado, setProductoSeleccionado] =
     useState<Producto | null>(null);
 
+  // 🛍️ Carrito de cotización multi-repuesto -> WhatsApp
+  const [carrito, setCarrito] = useState<ItemCotizacion[]>([]);
+  const [carritoAbierto, setCarritoAbierto] = useState(false);
+
+  const totalItemsCarrito = useMemo(
+    () => carrito.reduce((acc, item) => acc + item.cantidad, 0),
+    [carrito]
+  );
+
+  const agregarAlCarrito = (p: Producto) => {
+    if (p.stock <= 0) {
+      toast.error("Producto agotado, consúltalo por WhatsApp");
+      return;
+    }
+    setCarrito((prev) => {
+      const existente = prev.find((item) => item.id === p.id);
+      if (existente) {
+        if (existente.cantidad >= p.stock) {
+          toast.error(`Solo hay ${p.stock} unidades disponibles`);
+          return prev;
+        }
+        return prev.map((item) =>
+          item.id === p.id ? { ...item, cantidad: item.cantidad + 1 } : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: p.id,
+          nombre: p.nombre,
+          precio: p.precio,
+          stock: p.stock,
+          imagenUrl: p.imagenUrl,
+          cantidad: 1,
+        },
+      ];
+    });
+    toast.success(`${p.nombre} agregado a tu cotización`);
+    setProductoSeleccionado(null);
+  };
+
+  const cambiarCantidadCarrito = (id: number, delta: number) => {
+    setCarrito((prev) =>
+      prev
+        .map((item) => {
+          if (item.id !== id) return item;
+          const nueva = item.cantidad + delta;
+          if (nueva > item.stock) {
+            toast.error(`Stock máximo: ${item.stock} unidades`);
+            return item;
+          }
+          return { ...item, cantidad: nueva };
+        })
+        .filter((item) => item.cantidad > 0)
+    );
+  };
+
+  const eliminarDelCarrito = (id: number) => {
+    setCarrito((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const enviarCarritoWhatsApp = () => {
+    if (carrito.length === 0) return;
+    const total = carrito.reduce((acc, item) => acc + item.precio * item.cantidad, 0);
+    const lista = carrito
+      .map(
+        (item) =>
+          `• ${item.cantidad}x ${item.nombre} — S/. ${(item.precio * item.cantidad).toFixed(2)}`
+      )
+      .join("\n");
+
+    abrirWhatsApp(
+      `🛍️ *COTIZACIÓN DE REPUESTOS*\n\nHola Sullana Motos, deseo cotizar y consultar disponibilidad de estos productos:\n\n${lista}\n\n💰 *Total estimado:* S/. ${total.toFixed(2)}\n\n¿Tienen todo disponible para recoger o envío?`
+    );
+  };
+
+  const irAlCotizador = () => {
+    document.getElementById("cotizador")?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  const pasarCotizacionACita = (resumenMoto: string) => {
+    setCitaMoto(resumenMoto);
+    document.getElementById("agendar")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    toast.success("Servicio cargado en la agenda. Elige tu fecha y hora.");
+  };
+
   const buscadorRef = useRef<HTMLInputElement | null>(null);
 
   const irAlCatalogo = () => {
@@ -100,7 +192,7 @@ export default function LandingPage() {
 
   const resultados = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
-    if (q === "" && categoriaActiva === "Todas") return [];
+    if (q === "" && categoriaActiva === "Todas") return productos.slice(0, 8);
     return productos
       .filter((p) => {
         const matchCat =
@@ -255,12 +347,22 @@ export default function LandingPage() {
                   </span>
                 )}
               </div>
-              <button
-                onClick={() => consultarWhatsApp(productoSeleccionado)}
-                className="w-full bg-orange-600 hover:bg-orange-500 text-white py-5 rounded-2xl font-black uppercase text-[11px] tracking-[0.2em] flex items-center justify-center gap-3 transition-all shadow-xl shadow-orange-900/40"
-              >
-                <MessageCircle size={20} /> Consultar por WhatsApp
-              </button>
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => agregarAlCarrito(productoSeleccionado)}
+                  className="w-full bg-orange-600 hover:bg-orange-500 text-white py-4 rounded-2xl font-black uppercase text-[11px] tracking-[0.2em] flex items-center justify-center gap-2 transition-all shadow-xl shadow-orange-900/40 cursor-pointer"
+                >
+                  <Plus size={18} /> Agregar a mi cotización
+                </button>
+                <button
+                  type="button"
+                  onClick={() => consultarWhatsApp(productoSeleccionado)}
+                  className="w-full bg-white/5 hover:bg-green-600 border border-white/10 text-gray-200 hover:text-white py-3.5 rounded-2xl font-black uppercase text-[10px] tracking-[0.2em] flex items-center justify-center gap-2 transition-all cursor-pointer"
+                >
+                  <MessageCircle size={16} /> Consultar solo este por WhatsApp
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -277,12 +379,28 @@ export default function LandingPage() {
               Sullana Motos
             </span>
           </Link>
-          <Link
-            href="/login"
-            className="text-gray-400 hover:text-white transition-all hover:scale-110"
-          >
-            <User size={22} />
-          </Link>
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setCarritoAbierto(true)}
+              className="relative flex items-center gap-2 bg-[#1a1f2e] hover:bg-orange-600/20 border border-gray-800 hover:border-orange-500/50 px-4 py-2 rounded-full text-xs font-black uppercase tracking-wider text-gray-200 transition-all cursor-pointer"
+            >
+              <ShoppingBag size={16} className="text-orange-500" />
+              <span className="hidden sm:inline">Cotización</span>
+              {totalItemsCarrito > 0 && (
+                <span className="bg-orange-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full">
+                  {totalItemsCarrito}
+                </span>
+              )}
+            </button>
+            <Link
+              href="/login"
+              className="text-gray-400 hover:text-white transition-all hover:scale-110"
+              title="Acceso Staff"
+            >
+              <User size={22} />
+            </Link>
+          </div>
         </nav>
       </header>
 
@@ -298,13 +416,22 @@ export default function LandingPage() {
             <h2 className="text-xl font-bold mb-6 uppercase tracking-tight">
               TU TALLER Y REPUESTOS EN SULLANA
             </h2>
-            <button
-              type="button"
-              onClick={irAlCatalogo}
-              className="bg-orange-600 hover:bg-orange-500 text-white px-10 py-4 rounded-full font-black uppercase text-xs tracking-widest transition-all cursor-pointer"
-            >
-              Ver Catálogo Online
-            </button>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={irAlCatalogo}
+                className="bg-orange-600 hover:bg-orange-500 text-white px-8 py-4 rounded-full font-black uppercase text-xs tracking-widest transition-all cursor-pointer"
+              >
+                Ver Catálogo Online
+              </button>
+              <button
+                type="button"
+                onClick={irAlCotizador}
+                className="bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/15 text-white px-8 py-4 rounded-full font-black uppercase text-xs tracking-widest transition-all cursor-pointer"
+              >
+                Cotizar Mantenimiento
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -392,7 +519,10 @@ export default function LandingPage() {
           </div>
 
           {/* Tarjeta 2: Agendar Mantenimiento (CORREGIDA) */}
-          <div className="bg-[#1a1f2e] p-8 rounded-[2.5rem] border border-gray-800 shadow-2xl flex flex-col gap-6">
+          <div
+            id="agendar"
+            className="bg-[#1a1f2e] p-8 rounded-[2.5rem] border border-gray-800 shadow-2xl flex flex-col gap-6 scroll-mt-24"
+          >
             <div className="flex items-center gap-4">
               <div className="bg-orange-950/50 p-3 rounded-2xl border border-orange-800/30">
                 <Wrench size={24} className="text-orange-500" />
@@ -499,6 +629,23 @@ export default function LandingPage() {
           </div>
         </div>
       </section>
+
+      {/* COTIZADOR INTERACTIVO DE MANTENIMIENTO */}
+      <CotizadorMantenimiento
+        onEnviarWhatsApp={abrirWhatsApp}
+        onAgendarConResumen={pasarCotizacionACita}
+      />
+
+      {/* DRAWER: CARRITO DE COTIZACIÓN MULTI-REPUESTO */}
+      <CarritoCotizacion
+        abierto={carritoAbierto}
+        items={carrito}
+        onCerrar={() => setCarritoAbierto(false)}
+        onCambiarCantidad={cambiarCantidadCarrito}
+        onEliminar={eliminarDelCarrito}
+        onVaciar={() => setCarrito([])}
+        onEnviarWhatsApp={enviarCarritoWhatsApp}
+      />
 
       {/* BOTÓN FLOTANTE DE WHATSAPP */}
       <button
