@@ -15,6 +15,23 @@ import {
 } from "lucide-react";
 import { toast, Toaster } from "react-hot-toast"; // ✅ Agregado para las alertas
 
+// 📞 Número único de WhatsApp del taller (formato internacional, sin +)
+const TELEFONO_WHATSAPP = "51937389454";
+
+const abrirWhatsApp = (mensaje: string) => {
+  window.open(
+    `https://wa.me/${TELEFONO_WHATSAPP}?text=${encodeURIComponent(mensaje)}`,
+    "_blank",
+  );
+};
+
+// Fecha local de hoy en formato YYYY-MM-DD (para bloquear fechas pasadas)
+const fechaHoy = () => {
+  const d = new Date();
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().split("T")[0];
+};
+
 interface Producto {
   id: number;
   nombre: string;
@@ -48,6 +65,16 @@ export default function LandingPage() {
     cargarProductos();
   }, []);
 
+  // ⌨️ Cerrar el modal con la tecla Escape
+  useEffect(() => {
+    if (!productoSeleccionado) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setProductoSeleccionado(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [productoSeleccionado]);
+
   const resultados = useMemo(() => {
     if (busqueda.trim() === "") return [];
     return productos
@@ -57,11 +84,9 @@ export default function LandingPage() {
 
   // 📲 Consultar Repuesto por WhatsApp
   const consultarWhatsApp = (p: Producto) => {
-    const telefono = "51937389454"; // 👈 Cambia por tu número real
-    const mensaje = encodeURIComponent(
-      `SOLICITUD DE MANTENIMIENTO\n\nHola Sullana Motos, deseo separar una cita para mi moto:\n\nFecha: ${citaFecha}\nHora: ${citaHora}\n\n¿Me podrían confirmar si tienen espacio disponible?`,
+    abrirWhatsApp(
+      `🏍️ *CONSULTA DE REPUESTO*\n\nHola Sullana Motos, me interesa este producto:\n\n🔩 *Producto:* ${p.nombre}\n💰 *Precio web:* S/. ${p.precio}\n\n¿Está disponible? ¿Hacen envíos o puedo recogerlo en tienda?`,
     );
-    window.open(`https://wa.me/${telefono}?text=${mensaje}`, "_blank");
   };
 
   const abrirMapa = () => {
@@ -74,11 +99,9 @@ export default function LandingPage() {
   };
 
   const enviarMensajeGeneral = () => {
-    const telefono = "51900000000"; // Tu número real
-    const mensaje = encodeURIComponent(
+    abrirWhatsApp(
       "Hola Sullana Motos, estoy viendo su página web y me gustaría hacer una consulta.",
     );
-    window.open(`https://wa.me/${telefono}?text=${mensaje}`, "_blank");
   };
 
   // 🔧 Agendar Cita por WhatsApp
@@ -87,12 +110,14 @@ export default function LandingPage() {
       toast.error("Por favor, selecciona una fecha");
       return;
     }
+    if (citaFecha < fechaHoy()) {
+      toast.error("No puedes agendar en una fecha pasada");
+      return;
+    }
 
-    const telefono = "51937389454"; // 👈 Cambia por tu número real
-    const mensaje = encodeURIComponent(
+    abrirWhatsApp(
       `🔧 *SOLICITUD DE MANTENIMIENTO*\n\nHola Sullana Motos, deseo separar una cita para mi moto:\n\n📅 *Fecha:* ${citaFecha}\n⏰ *Hora:* ${citaHora}\n\n¿Me podrían confirmar si tienen espacio disponible?`,
     );
-    window.open(`https://wa.me/${telefono}?text=${mensaje}`, "_blank");
   };
 
   return (
@@ -137,10 +162,26 @@ export default function LandingPage() {
               <h3 className="text-3xl font-black uppercase italic leading-[0.9] mb-4 text-white tracking-tighter">
                 {productoSeleccionado.nombre}
               </h3>
-              <div className="flex items-baseline gap-2 mb-8">
+              <div className="flex items-baseline gap-2 mb-4">
                 <span className="text-4xl font-black text-white">
                   S/. {productoSeleccionado.precio}
                 </span>
+              </div>
+              <div className="mb-8">
+                {productoSeleccionado.stock > 5 ? (
+                  <span className="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-green-400 bg-green-500/10 border border-green-500/20 px-3 py-1.5 rounded-full">
+                    <span className="w-2 h-2 rounded-full bg-green-400" /> En stock
+                  </span>
+                ) : productoSeleccionado.stock > 0 ? (
+                  <span className="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-yellow-400 bg-yellow-500/10 border border-yellow-500/20 px-3 py-1.5 rounded-full">
+                    <span className="w-2 h-2 rounded-full bg-yellow-400 animate-pulse" />
+                    ¡Últimas {productoSeleccionado.stock} unidades!
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-red-400 bg-red-500/10 border border-red-500/20 px-3 py-1.5 rounded-full">
+                    <span className="w-2 h-2 rounded-full bg-red-400" /> Agotado · Consulta reposición
+                  </span>
+                )}
               </div>
               <button
                 onClick={() => consultarWhatsApp(productoSeleccionado)}
@@ -272,6 +313,7 @@ export default function LandingPage() {
                 </label>
                 <input
                   type="date"
+                  min={fechaHoy()}
                   value={citaFecha}
                   onChange={(e) => setCitaFecha(e.target.value)}
                   className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500"
@@ -343,6 +385,23 @@ export default function LandingPage() {
           </div>
         </div>
       </section>
+
+      {/* BOTÓN FLOTANTE DE WHATSAPP */}
+      <button
+        onClick={enviarMensajeGeneral}
+        aria-label="Escríbenos por WhatsApp"
+        className="group fixed bottom-6 right-6 z-[90] flex items-center gap-3"
+      >
+        <span className="hidden md:block opacity-0 translate-x-2 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300 bg-[#1a1f2e] border border-gray-800 text-white text-[10px] font-black uppercase tracking-widest px-4 py-2 rounded-full shadow-xl">
+          ¿Dudas? Escríbenos
+        </span>
+        <span className="relative flex items-center justify-center">
+          <span className="absolute inline-flex h-full w-full rounded-full bg-green-500 opacity-40 animate-ping" />
+          <span className="relative bg-green-500 hover:bg-green-400 p-4 rounded-full shadow-2xl shadow-green-900/50 transition-all group-hover:scale-110 active:scale-95">
+            <MessageCircle size={28} className="text-white" />
+          </span>
+        </span>
+      </button>
 
       <footer className="py-10 border-t border-gray-900 text-center">
         <p className="text-[9px] text-gray-700 font-bold uppercase tracking-[0.6em]">
