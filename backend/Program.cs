@@ -9,8 +9,24 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Models;
+using Serilog;
+using Serilog.Events;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// 0. Logs técnicos rotativos diarios en backend/logs/ (retención 14 días)
+var logsDir = Path.Combine(builder.Environment.ContentRootPath, "logs");
+Directory.CreateDirectory(logsDir);
+builder.Host.UseSerilog((_, cfg) => cfg
+    .MinimumLevel.Information()
+    .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
+    .MinimumLevel.Override("Microsoft.EntityFrameworkCore", LogEventLevel.Warning)
+    .WriteTo.Console()
+    .WriteTo.File(
+        path: Path.Combine(logsDir, "sullana-motos-.log"),
+        rollingInterval: RollingInterval.Day,
+        retainedFileCountLimit: 14,
+        outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss} [{Level:u3}] {Message:lj}{NewLine}{Exception}"));
 
 // 1. Conexión a MariaDB (cadena real en user-secrets / variables de entorno)
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
@@ -150,6 +166,20 @@ using (var scope = app.Services.CreateScope())
             INDEX idx_cotizaciones_codigo (codigo)
         );
         """);
+
+    await db.Database.ExecuteSqlRawAsync("""
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            usuario VARCHAR(100) NOT NULL DEFAULT '',
+            accion VARCHAR(50) NOT NULL DEFAULT '',
+            entidad VARCHAR(50) NOT NULL DEFAULT '',
+            detalle VARCHAR(400) NOT NULL DEFAULT '',
+            ip VARCHAR(64) NOT NULL DEFAULT '',
+            INDEX idx_audit_fecha (fecha),
+            INDEX idx_audit_accion (accion)
+        );
+        """);
 }
 
 // Archivos estáticos para fotos subidas al taller (wwwroot/uploads)
@@ -157,6 +187,7 @@ var uploadsDir = Path.Combine(app.Environment.ContentRootPath, "wwwroot", "uploa
 Directory.CreateDirectory(uploadsDir);
 app.UseStaticFiles();
 
+app.UseSerilogRequestLogging();
 app.UseCors("FrontendPolicy");
 app.UseRateLimiter();
 app.UseAuthentication();
@@ -170,6 +201,30 @@ static bool EsHashBcrypt(string hash) =>
     hash.StartsWith("$2b$", StringComparison.Ordinal) ||
     hash.StartsWith("$2y$", StringComparison.Ordinal);
 
+static async Task RegistrarAuditoria(
+    AppDbContext db,
+    HttpContext http,
+    string usuario,
+    string accion,
+    string entidad,
+    string detalle)
+{
+    var ip = http.Connection.RemoteIpAddress?.ToString() ?? "desconocida";
+    var detalleRecortado = detalle.Length > 400 ? detalle[..400] : detalle;
+    db.AuditLogs.Add(new AuditLog
+    {
+        Fecha = DateTime.Now,
+        Usuario = string.IsNullOrWhiteSpace(usuario) ? "anonimo" : usuario,
+        Accion = accion,
+        Entidad = entidad,
+        Detalle = detalleRecortado,
+        Ip = ip,
+    });
+    await db.SaveChangesAsync();
+    Log.Information("[AUDIT] {Accion} | {Entidad} | {Usuario} ({Ip}) | {Detalle}",
+        accion, entidad, usuario, ip, detalleRecortado);
+}
+
 // --- RUTAS PÚBLICAS ---
 
 // LEER PRODUCTOS (catálogo público para la landing)
@@ -177,7 +232,7 @@ app.MapGet("/api/productos", async (AppDbContext db) =>
     await db.Productos.ToListAsync());
 
 // LOGIN (BCrypt + migración legacy + JWT en Cookie HttpOnly + Rate Limiting)
-app.MapPost("/api/auth/login", async (HttpResponse response, AppDbContext db, LoginRequest loginData) =>
+app.MapPost("/api/auth/login", async (HttpContext http, HttpResponse response, AppDbContext db, LoginRequest loginData) =>
 {
     var username = loginData.Username?.Trim() ?? string.Empty;
     if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(loginData.Password))
@@ -187,7 +242,11 @@ app.MapPost("/api/auth/login", async (HttpResponse response, AppDbContext db, Lo
         .FirstOrDefaultAsync(u => u.Username == username);
 
     // Respuesta genérica 401 para evitar enumeración de usuarios
-    if (usuario is null) return Results.Unauthorized();
+    if (usuario is null)
+    {
+        await RegistrarAuditoria(db, http, username, "LOGIN_FALLIDO", "Auth", "Intento con usuario inexistente");
+        return Results.Unauthorized();
+    }
 
     bool passwordValido;
     if (EsHashBcrypt(usuario.Password))
@@ -205,7 +264,11 @@ app.MapPost("/api/auth/login", async (HttpResponse response, AppDbContext db, Lo
         }
     }
 
-    if (!passwordValido) return Results.Unauthorized();
+    if (!passwordValido)
+    {
+        await RegistrarAuditoria(db, http, usuario.Username, "LOGIN_FALLIDO", "Auth", "Contraseña incorrecta");
+        return Results.Unauthorized();
+    }
 
     var claims = new[]
     {
@@ -236,12 +299,18 @@ app.MapPost("/api/auth/login", async (HttpResponse response, AppDbContext db, Lo
         Path = "/",
     });
 
+    await RegistrarAuditoria(db, http, usuario.Username, "LOGIN_OK", "Auth", $"Inicio de sesión ({usuario.Rol})");
     return Results.Ok(new { username = usuario.Username, rol = usuario.Rol });
 }).RequireRateLimiting("auth");
 
 // LOGOUT (elimina la cookie HttpOnly en el servidor)
-app.MapPost("/api/auth/logout", (HttpResponse response) =>
+app.MapPost("/api/auth/logout", async (HttpContext http, HttpResponse response, AppDbContext db, ClaimsPrincipal user) =>
 {
+    var nombre = user.Identity?.Name;
+    if (!string.IsNullOrWhiteSpace(nombre))
+    {
+        await RegistrarAuditoria(db, http, nombre, "LOGOUT", "Auth", "Cierre de sesión");
+    }
     response.Cookies.Delete("authToken", new CookieOptions
     {
         HttpOnly = true,
@@ -253,7 +322,7 @@ app.MapPost("/api/auth/logout", (HttpResponse response) =>
 });
 
 // REGISTRO (validación estricta + BCrypt + rol visitante + Rate Limiting)
-app.MapPost("/api/auth/register", async (AppDbContext db, RegisterRequest nuevo) =>
+app.MapPost("/api/auth/register", async (HttpContext http, AppDbContext db, RegisterRequest nuevo) =>
 {
     var username = nuevo.Username?.Trim() ?? string.Empty;
     if (!regexUsuario.IsMatch(username))
@@ -274,6 +343,7 @@ app.MapPost("/api/auth/register", async (AppDbContext db, RegisterRequest nuevo)
 
     db.Usuarios.Add(usuario);
     await db.SaveChangesAsync();
+    await RegistrarAuditoria(db, http, username, "REGISTRO", "Auth", "Nueva cuenta creada (rol visitante)");
     return Results.Ok(new { mensaje = "Cuenta creada con éxito" });
 }).RequireRateLimiting("auth");
 
@@ -351,18 +421,21 @@ app.MapGet("/api/auth/me", (ClaimsPrincipal user) =>
     .RequireAuthorization();
 
 // CREAR PRODUCTO
-app.MapPost("/api/productos", async (AppDbContext db, Producto nuevo) =>
+app.MapPost("/api/productos", async (HttpContext http, ClaimsPrincipal user, AppDbContext db, Producto nuevo) =>
 {
     nuevo.FechaRegistro = DateTime.Now;
     nuevo.Categoria = string.IsNullOrWhiteSpace(nuevo.Categoria) ? "General" : nuevo.Categoria.Trim();
     nuevo.Compatibilidad = string.IsNullOrWhiteSpace(nuevo.Compatibilidad) ? null : nuevo.Compatibilidad.Trim();
     db.Productos.Add(nuevo);
     await db.SaveChangesAsync();
+    await RegistrarAuditoria(db, http, user.Identity?.Name ?? "staff", "PRODUCTO_CREADO", "Producto",
+        $"#{nuevo.Id} {nuevo.Nombre} (S/. {nuevo.Precio:F2}, stock {nuevo.Stock})");
     return Results.Created($"/api/productos/{nuevo.Id}", nuevo);
 }).RequireAuthorization();
 
 // VENTA RÁPIDA (transacción: descuenta stock y registra la venta en MariaDB)
 app.MapPost("/api/productos/{id}/vender", async (
+    HttpContext http,
     AppDbContext db,
     ClaimsPrincipal user,
     int id,
@@ -394,6 +467,9 @@ app.MapPost("/api/productos/{id}/vender", async (
     await db.SaveChangesAsync();
     await tx.CommitAsync();
 
+    await RegistrarAuditoria(db, http, venta.Usuario, "VENTA_REGISTRADA", "Venta",
+        $"{cantidad}x {producto.Nombre} = S/. {venta.Total:F2} (stock restante: {producto.Stock})");
+
     return Results.Ok(new { nuevoStock = producto.Stock, venta });
 }).RequireAuthorization();
 
@@ -418,10 +494,13 @@ app.MapGet("/api/ventas/hoy", async (AppDbContext db) =>
 }).RequireAuthorization();
 
 // ACTUALIZAR PRODUCTO
-app.MapPut("/api/productos/{id}", async (AppDbContext db, int id, Producto actualizado) =>
+app.MapPut("/api/productos/{id}", async (HttpContext http, ClaimsPrincipal user, AppDbContext db, int id, Producto actualizado) =>
 {
     var producto = await db.Productos.FindAsync(id);
     if (producto is null) return Results.NotFound();
+
+    var precioAnterior = producto.Precio;
+    var stockAnterior = producto.Stock;
 
     producto.Nombre = actualizado.Nombre;
     producto.Precio = actualizado.Precio;
@@ -431,17 +510,22 @@ app.MapPut("/api/productos/{id}", async (AppDbContext db, int id, Producto actua
     producto.Compatibilidad = string.IsNullOrWhiteSpace(actualizado.Compatibilidad) ? null : actualizado.Compatibilidad.Trim();
 
     await db.SaveChangesAsync();
+    await RegistrarAuditoria(db, http, user.Identity?.Name ?? "staff", "PRODUCTO_EDITADO", "Producto",
+        $"#{id} {producto.Nombre} | Precio: S/. {precioAnterior:F2} -> S/. {producto.Precio:F2} | Stock: {stockAnterior} -> {producto.Stock}");
     return Results.NoContent();
 }).RequireAuthorization();
 
 // ELIMINAR PRODUCTO (solo administradores)
-app.MapDelete("/api/productos/{id}", async (AppDbContext db, int id) =>
+app.MapDelete("/api/productos/{id}", async (HttpContext http, ClaimsPrincipal user, AppDbContext db, int id) =>
 {
     var producto = await db.Productos.FindAsync(id);
     if (producto == null) return Results.NotFound();
 
+    var nombreBorrado = producto.Nombre;
     db.Productos.Remove(producto);
     await db.SaveChangesAsync();
+    await RegistrarAuditoria(db, http, user.Identity?.Name ?? "admin", "PRODUCTO_ELIMINADO", "Producto",
+        $"#{id} {nombreBorrado}");
     return Results.NoContent();
 }).RequireAuthorization(policy => policy.RequireRole("admin"));
 
@@ -516,6 +600,7 @@ app.MapGet("/api/cotizaciones", async (AppDbContext db) =>
     .RequireAuthorization();
 
 app.MapPost("/api/cotizaciones/{id}/convertir-venta", async (
+    HttpContext http,
     AppDbContext db,
     ClaimsPrincipal user,
     int id) =>
@@ -578,6 +663,9 @@ app.MapPost("/api/cotizaciones/{id}/convertir-venta", async (
     await db.SaveChangesAsync();
     await tx.CommitAsync();
 
+    await RegistrarAuditoria(db, http, vendedor, "COTIZACION_CONVERTIDA", "Cotizacion",
+        $"{cot.Codigo} ({cot.Tipo}) -> Venta S/. {cot.Total:F2}");
+
     return Results.Ok(new { mensaje = $"Cotización {cot.Codigo} convertida en venta", cotizacion = cot });
 }).RequireAuthorization();
 
@@ -605,6 +693,14 @@ app.MapDelete("/api/cotizaciones/{id}", async (AppDbContext db, int id) =>
     await db.SaveChangesAsync();
     return Results.NoContent();
 }).RequireAuthorization(policy => policy.RequireRole("admin"));
+
+// AUDITORÍA DEL SISTEMA (solo administradores)
+app.MapGet("/api/audit-logs", async (AppDbContext db) =>
+    await db.AuditLogs
+        .OrderByDescending(a => a.Fecha)
+        .Take(150)
+        .ToListAsync())
+    .RequireAuthorization(policy => policy.RequireRole("admin"));
 
 app.Run();
 

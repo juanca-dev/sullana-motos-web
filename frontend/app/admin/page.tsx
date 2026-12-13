@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { 
   Plus, Trash2, Package, LogOut, Bike, 
-  RefreshCcw, Pencil, Search, Calendar, Upload, CheckCircle2, XCircle,
+  RefreshCcw, Pencil, Search, Calendar, Upload, CheckCircle2, XCircle, ShieldAlert,
   ShoppingCart, FileText, Table as TableIcon, History, AlertTriangle
 } from "lucide-react";
 import { toast, Toaster } from "react-hot-toast";
@@ -60,6 +60,16 @@ interface Cotizacion {
   fecha: string;
 }
 
+interface AuditLogItem {
+  id: number;
+  fecha: string;
+  usuario: string;
+  accion: string;
+  entidad: string;
+  detalle: string;
+  ip: string;
+}
+
 interface Venta {
   id: number;
   productoId: number;
@@ -76,7 +86,8 @@ export default function AdminDashboard() {
   const [ventasRecientes, setVentasRecientes] = useState<Venta[]>([]);
   const [citas, setCitas] = useState<Cita[]>([]);
   const [cotizaciones, setCotizaciones] = useState<Cotizacion[]>([]);
-  const [vistaActiva, setVistaActiva] = useState<"inventario" | "citas" | "cotizaciones">("inventario");
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [vistaActiva, setVistaActiva] = useState<"inventario" | "citas" | "cotizaciones" | "auditoria">("inventario");
   const [cajaDelDia, setCajaDelDia] = useState(0);
   const [busqueda, setBusqueda] = useState("");
   const [usuario, setUsuario] = useState({ nombre: "", rol: "" });
@@ -162,6 +173,17 @@ export default function AdminDashboard() {
     }
   }, [router]);
 
+  const cargarAuditoria = useCallback(async () => {
+    try {
+      const res = await authFetch("/api/audit-logs");
+      if (!res.ok) return;
+      const data = await res.json();
+      setAuditLogs(Array.isArray(data) ? data : []);
+    } catch {
+      console.error("Error cargando auditoría");
+    }
+  }, []);
+
   useEffect(() => {
     let cancelado = false;
     const verificarSesion = async () => {
@@ -175,14 +197,16 @@ export default function AdminDashboard() {
         }
         const data = (await res.json()) as { username?: string; rol?: string };
         if (cancelado) return;
+        const rolActual = data.rol || "visitante";
         setUsuario({
           nombre: data.username || "Usuario",
-          rol: data.rol || "visitante",
+          rol: rolActual,
         });
         cargarProductos();
         cargarVentasHoy();
         cargarCitas();
         cargarCotizaciones();
+        if (rolActual === "admin") cargarAuditoria();
         audioVenta.current = new Audio(
           "https://assets.mixkit.co/active_storage/sfx/2012/2012-preview.mp3"
         );
@@ -194,7 +218,7 @@ export default function AdminDashboard() {
     return () => {
       cancelado = true;
     };
-  }, [router, cargarProductos, cargarVentasHoy, cargarCitas, cargarCotizaciones]);
+  }, [router, cargarProductos, cargarVentasHoy, cargarCitas, cargarCotizaciones, cargarAuditoria]);
 
   const manejarErrorAuth = (status: number): boolean => {
     if (status === 401) {
@@ -733,9 +757,24 @@ export default function AdminDashboard() {
                   </span>
                 )}
               </button>
+              {usuario.rol === "admin" && (
+                <button
+                  onClick={() => {
+                    setVistaActiva("auditoria");
+                    cargarAuditoria();
+                  }}
+                  className={`px-5 py-2.5 rounded-2xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 transition-all ${
+                    vistaActiva === "auditoria"
+                      ? "bg-orange-600 text-white shadow-lg shadow-orange-900/30"
+                      : "bg-[#0a0e17] text-gray-400 border border-gray-800 hover:text-white"
+                  }`}
+                >
+                  <ShieldAlert size={14} /> Auditoría
+                </button>
+              )}
             </div>
             <div className="flex items-center gap-4">
-              <button onClick={() => { cargarProductos(); cargarVentasHoy(); cargarCitas(); cargarCotizaciones(); }} className="p-3 bg-[#0a0e17] rounded-xl text-gray-500 hover:text-white transition-all"><RefreshCcw size={18}/></button>
+              <button onClick={() => { cargarProductos(); cargarVentasHoy(); cargarCitas(); cargarCotizaciones(); if (usuario.rol === "admin") cargarAuditoria(); }} className="p-3 bg-[#0a0e17] rounded-xl text-gray-500 hover:text-white transition-all"><RefreshCcw size={18}/></button>
               {vistaActiva === "inventario" && (
                 <div className="relative w-72">
                   <input placeholder="Buscar repuesto, categoría o moto..." className="w-full bg-[#0a0e17] border border-gray-800 p-3 pl-12 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={busqueda} onChange={e=>setBusqueda(e.target.value)} />
@@ -858,7 +897,7 @@ export default function AdminDashboard() {
               </table>
             )}
           </div>
-          ) : (
+          ) : vistaActiva === "cotizaciones" ? (
           <div className="overflow-x-auto p-4">
             {cotizaciones.length === 0 ? (
               <p className="text-center text-gray-500 text-xs py-16">
@@ -935,6 +974,50 @@ export default function AdminDashboard() {
                           </button>
                         )}
                       </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          ) : (
+          <div className="overflow-x-auto p-4">
+            {auditLogs.length === 0 ? (
+              <p className="text-center text-gray-500 text-xs py-16">
+                Todavía no hay eventos de auditoría registrados.
+              </p>
+            ) : (
+              <table className="w-full text-left">
+                <thead className="bg-[#0a0e17] text-[10px] text-gray-500 uppercase font-black">
+                  <tr>
+                    <th className="p-5">FECHA / HORA</th>
+                    <th className="p-5">USUARIO / IP</th>
+                    <th className="p-5">ACCIÓN</th>
+                    <th className="p-5">DETALLE</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {auditLogs.map((log) => (
+                    <tr key={log.id} className="border-b border-gray-800/30 hover:bg-white/5 transition-all">
+                      <td className="p-4 text-[11px] text-gray-400 whitespace-nowrap">
+                        {new Date(log.fecha).toLocaleString("es-PE", { dateStyle: "short", timeStyle: "medium" })}
+                      </td>
+                      <td className="p-4">
+                        <p className="text-xs font-bold text-white">{log.usuario}</p>
+                        <p className="text-[10px] text-gray-500">{log.ip}</p>
+                      </td>
+                      <td className="p-4">
+                        <span className={`px-2.5 py-1 rounded-full text-[9px] font-black uppercase tracking-wider ${
+                          log.accion.includes("ELIMINADO") || log.accion.includes("FALLIDO")
+                            ? "bg-red-500/15 text-red-400 border border-red-500/30"
+                            : log.accion.includes("VENTA") || log.accion.includes("CONVERTIDA") || log.accion === "LOGIN_OK"
+                            ? "bg-green-500/15 text-green-400 border border-green-500/30"
+                            : "bg-blue-500/15 text-blue-400 border border-blue-500/30"
+                        }`}>
+                          {log.accion}
+                        </span>
+                      </td>
+                      <td className="p-4 text-xs text-gray-300">{log.detalle}</td>
                     </tr>
                   ))}
                 </tbody>
