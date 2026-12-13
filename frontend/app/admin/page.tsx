@@ -62,7 +62,11 @@ export default function AdminDashboard() {
     const savedName = localStorage.getItem("userName");
     
     if (!savedRol) {
-      router.push("/login");
+      // Sin sesión en localStorage: borramos también la cookie. Si la cookie
+      // quedara viva, el middleware devolvería /login -> /admin y se
+      // generaría un bucle infinito de redirecciones.
+      document.cookie = "userRol=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;";
+      router.replace("/login");
       return;
     }
 

@@ -1,8 +1,8 @@
-// middleware.ts
+﻿// proxy.ts (antes middleware.ts, renombrado en Next.js 16)
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   const userRol = request.cookies.get('userRol')?.value;
   const { pathname } = request.nextUrl;
 
@@ -14,8 +14,8 @@ export function middleware(request: NextRequest) {
     }
   }
 
-  // 2. Si ya está logueado y trata de ir al login, lo mandamos al panel.
-  // Pero dejamos que vea la raíz (/) libremente.
+  // 2. Si ya estÃ¡ logueado y trata de ir al login, lo mandamos al panel.
+  // Pero dejamos que vea la raÃ­z (/) libremente.
   if (pathname === '/login') {
     if (userRol) {
       return NextResponse.redirect(new URL('/admin', request.url));
