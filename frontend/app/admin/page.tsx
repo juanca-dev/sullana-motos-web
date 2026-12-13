@@ -45,6 +45,9 @@ export default function AdminDashboard() {
   const [isEditing, setIsEditing] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [productToDelete, setProductToDelete] = useState<number | null>(null);
+  const [productoVenta, setProductoVenta] = useState<Producto | null>(null);
+  const [cantidadVenta, setCantidadVenta] = useState(1);
+  const [vendiendo, setVendiendo] = useState(false);
 
   const router = useRouter();
   const audioVenta = useRef<HTMLAudioElement | null>(null);
@@ -121,26 +124,47 @@ export default function AdminDashboard() {
     router.push("/");
   };
 
-  const realizarVenta = async (p: Producto) => {
+  const abrirModalVenta = (p: Producto) => {
     if (p.stock <= 0) return toast.error("¡Sin Stock!");
+    setProductoVenta(p);
+    setCantidadVenta(1);
+  };
+
+  const confirmarVenta = async () => {
+    if (!productoVenta || vendiendo) return;
+    if (cantidadVenta < 1 || cantidadVenta > productoVenta.stock) {
+      return toast.error(`Ingresa una cantidad entre 1 y ${productoVenta.stock}`);
+    }
+
+    setVendiendo(true);
     try {
-      const res = await fetch(apiUrl(`/api/productos/${p.id}/vender`), {
+      const res = await fetch(apiUrl(`/api/productos/${productoVenta.id}/vender`), {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ cantidad: 1 }),
+        body: JSON.stringify({ cantidad: cantidadVenta }),
       });
 
-      if (manejarErrorAuth(res.status)) return;
+      if (manejarErrorAuth(res.status)) {
+        setProductoVenta(null);
+        return;
+      }
 
       if (res.ok) {
         audioVenta.current?.play();
-        toast.success(`Venta: ${p.nombre} 💰`);
+        toast.success(
+          `Venta: ${productoVenta.nombre} (x${cantidadVenta}) — S/ ${(productoVenta.precio * cantidadVenta).toFixed(2)} 💰`
+        );
+        setProductoVenta(null);
         await Promise.all([cargarProductos(), cargarVentasHoy()]);
       } else {
         const msg = await res.text();
         toast.error(msg || "No se pudo registrar la venta");
       }
-    } catch { toast.error("Error en la venta"); }
+    } catch {
+      toast.error("Error en la venta");
+    } finally {
+      setVendiendo(false);
+    }
   };
 
   const prepararEdicion = (p: Producto) => {
@@ -220,6 +244,92 @@ export default function AdminDashboard() {
   return (
     <main className="min-h-screen bg-[#0a0e17] text-white p-6 font-sans relative">
       <Toaster />
+
+      {/* --- MODAL VENTA (CANTIDAD) --- */}
+      {productoVenta && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          onClick={() => !vendiendo && setProductoVenta(null)}
+        >
+          <div
+            className="bg-[#161b22] border border-gray-800 w-full max-w-sm rounded-[2.5rem] p-8 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-col items-center text-center">
+              <div className="bg-orange-500/20 p-4 rounded-2xl mb-4">
+                <ShoppingCart size={28} className="text-orange-500" />
+              </div>
+              <h3 className="text-lg font-black uppercase italic mb-1 tracking-tighter text-white">
+                {productoVenta.nombre}
+              </h3>
+              <p className="text-[10px] text-gray-400 mb-6 uppercase font-bold tracking-widest">
+                S/. {productoVenta.precio.toFixed(2)} c/u • Stock: {productoVenta.stock} UNID
+              </p>
+
+              <div className="flex items-center justify-center gap-3 mb-4 w-full">
+                <button
+                  type="button"
+                  onClick={() => setCantidadVenta((c) => Math.max(1, c - 1))}
+                  className="w-12 h-12 bg-[#0a0e17] border border-gray-800 hover:border-orange-500 rounded-2xl font-black text-xl text-white transition-all"
+                >
+                  −
+                </button>
+                <input
+                  type="number"
+                  min={1}
+                  max={productoVenta.stock}
+                  value={cantidadVenta}
+                  onChange={(e) => {
+                    const val = parseInt(e.target.value, 10);
+                    if (Number.isNaN(val)) setCantidadVenta(1);
+                    else setCantidadVenta(Math.min(productoVenta.stock, Math.max(1, val)));
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") confirmarVenta();
+                    if (e.key === "Escape" && !vendiendo) setProductoVenta(null);
+                  }}
+                  className="w-24 h-12 bg-[#0a0e17] border border-gray-800 focus:border-orange-500 rounded-2xl text-center font-black text-lg text-white outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setCantidadVenta((c) => Math.min(productoVenta.stock, c + 1))}
+                  className="w-12 h-12 bg-[#0a0e17] border border-gray-800 hover:border-orange-500 rounded-2xl font-black text-xl text-white transition-all"
+                >
+                  +
+                </button>
+              </div>
+
+              <div className="w-full bg-[#0a0e17] border border-gray-800 rounded-2xl p-4 mb-6 flex justify-between items-center">
+                <span className="text-[10px] font-black uppercase text-gray-400 tracking-widest">
+                  Total a cobrar
+                </span>
+                <span className="text-xl font-black text-orange-500">
+                  S/ {(productoVenta.precio * cantidadVenta).toFixed(2)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 w-full">
+                <button
+                  type="button"
+                  disabled={vendiendo}
+                  onClick={() => setProductoVenta(null)}
+                  className="py-3 bg-gray-800 hover:bg-gray-700 rounded-xl font-bold text-[10px] uppercase transition-all"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={vendiendo}
+                  onClick={confirmarVenta}
+                  className="py-3 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 rounded-xl font-bold text-[10px] uppercase shadow-lg shadow-orange-900/30 transition-all"
+                >
+                  {vendiendo ? "Registrando..." : "Confirmar Venta"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* --- MODAL ELIMINAR --- */}
       {showDeleteModal && (
@@ -355,7 +465,7 @@ export default function AdminDashboard() {
                     <td className="p-4 text-orange-500 font-bold text-sm">S/. {p.precio.toFixed(2)}</td>
                     <td className={`p-4 font-black ${p.stock < 5 ? 'text-red-500' : 'text-green-500'}`}>{p.stock} UNID</td>
                     <td className="p-4 flex justify-center gap-3">
-                      <button onClick={()=>realizarVenta(p)} className="p-3 bg-orange-600/20 text-orange-500 rounded-xl hover:bg-orange-600 hover:text-white transition-all shadow-lg" title="Vender 1 unidad"><ShoppingCart size={16}/></button>
+                      <button onClick={()=>abrirModalVenta(p)} className="p-3 bg-orange-600/20 text-orange-500 rounded-xl hover:bg-orange-600 hover:text-white transition-all shadow-lg" title="Registrar venta"><ShoppingCart size={16}/></button>
                       <button onClick={()=>prepararEdicion(p)} className="p-3 bg-blue-600/20 text-blue-400 rounded-xl hover:bg-blue-600 hover:text-white transition-all"><Pencil size={16}/></button>
                       <button onClick={()=>abrirModalEliminar(p.id)} className="p-3 bg-red-600/20 text-red-400 rounded-xl hover:bg-red-600 hover:text-white transition-all"><Trash2 size={16}/></button>
                     </td>
