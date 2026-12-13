@@ -2,7 +2,10 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Models;
@@ -42,13 +45,56 @@ builder.Services
             IssuerSigningKey = signingKey,
             ClockSkew = TimeSpan.FromMinutes(1),
         };
+        // Lee el JWT desde la cookie HttpOnly (y mantiene soporte para Authorization: Bearer)
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                if (string.IsNullOrEmpty(context.Token) &&
+                    context.Request.Cookies.TryGetValue("authToken", out var cookieToken))
+                {
+                    context.Token = cookieToken;
+                }
+                return Task.CompletedTask;
+            }
+        };
     });
 
 builder.Services.AddAuthorization();
 
-// 3. Habilitar CORS para Next.js
-builder.Services.AddCors(options => options.AddPolicy("Libre", policy =>
-    policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
+// 3. Protección contra fuerza bruta (Rate Limiting por IP en login y registro)
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, token) =>
+    {
+        context.HttpContext.Response.ContentType = "text/plain; charset=utf-8";
+        await context.HttpContext.Response.WriteAsync(
+            "Demasiados intentos. Espera 1 minuto e inténtalo nuevamente.",
+            token);
+    };
+    options.AddPolicy("auth", httpContext =>
+    {
+        var ip = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(ip, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 5,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            AutoReplenishment = true,
+        });
+    });
+});
+
+// 4. CORS seguro con AllowCredentials para cookies HttpOnly
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+    ?? ["http://localhost:3000", "http://127.0.0.1:3000"];
+
+builder.Services.AddCors(options => options.AddPolicy("FrontendPolicy", policy =>
+    policy.WithOrigins(allowedOrigins)
+        .AllowAnyMethod()
+        .AllowAnyHeader()
+        .AllowCredentials()));
 
 var app = builder.Build();
 
@@ -111,9 +157,13 @@ var uploadsDir = Path.Combine(app.Environment.ContentRootPath, "wwwroot", "uploa
 Directory.CreateDirectory(uploadsDir);
 app.UseStaticFiles();
 
-app.UseCors("Libre");
+app.UseCors("FrontendPolicy");
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+
+var regexUsuario = new Regex("^[a-zA-Z0-9._-]{4,20}$", RegexOptions.Compiled);
+var regexPasswordFuerte = new Regex(@"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^a-zA-Z0-9]).{8,64}$", RegexOptions.Compiled);
 
 static bool EsHashBcrypt(string hash) =>
     hash.StartsWith("$2a$", StringComparison.Ordinal) ||
@@ -126,15 +176,17 @@ static bool EsHashBcrypt(string hash) =>
 app.MapGet("/api/productos", async (AppDbContext db) =>
     await db.Productos.ToListAsync());
 
-// LOGIN (BCrypt + migración automática de contraseñas legacy + emisión de JWT)
-app.MapPost("/api/auth/login", async (AppDbContext db, LoginRequest loginData) =>
+// LOGIN (BCrypt + migración legacy + JWT en Cookie HttpOnly + Rate Limiting)
+app.MapPost("/api/auth/login", async (HttpResponse response, AppDbContext db, LoginRequest loginData) =>
 {
-    if (string.IsNullOrWhiteSpace(loginData.Username) || string.IsNullOrWhiteSpace(loginData.Password))
+    var username = loginData.Username?.Trim() ?? string.Empty;
+    if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(loginData.Password))
         return Results.BadRequest("Usuario y contraseña requeridos");
 
     var usuario = await db.Usuarios
-        .FirstOrDefaultAsync(u => u.Username == loginData.Username);
+        .FirstOrDefaultAsync(u => u.Username == username);
 
+    // Respuesta genérica 401 para evitar enumeración de usuarios
     if (usuario is null) return Results.Unauthorized();
 
     bool passwordValido;
@@ -173,21 +225,45 @@ app.MapPost("/api/auth/login", async (AppDbContext db, LoginRequest loginData) =
     );
 
     var token = new JwtSecurityTokenHandler().WriteToken(tokenDescriptor);
-    return Results.Ok(new { token, username = usuario.Username, rol = usuario.Rol });
+
+    // Guarda el JWT en una cookie HttpOnly (inaccesible desde JS / XSS)
+    response.Cookies.Append("authToken", token, new CookieOptions
+    {
+        HttpOnly = true,
+        Secure = !app.Environment.IsDevelopment(),
+        SameSite = SameSiteMode.Lax,
+        Expires = DateTimeOffset.UtcNow.AddHours(8),
+        Path = "/",
+    });
+
+    return Results.Ok(new { username = usuario.Username, rol = usuario.Rol });
+}).RequireRateLimiting("auth");
+
+// LOGOUT (elimina la cookie HttpOnly en el servidor)
+app.MapPost("/api/auth/logout", (HttpResponse response) =>
+{
+    response.Cookies.Delete("authToken", new CookieOptions
+    {
+        HttpOnly = true,
+        Secure = !app.Environment.IsDevelopment(),
+        SameSite = SameSiteMode.Lax,
+        Path = "/",
+    });
+    return Results.Ok(new { mensaje = "Sesión cerrada" });
 });
 
-// REGISTRO (siempre crea rol "visitante" y hashea contraseña con BCrypt)
+// REGISTRO (validación estricta + BCrypt + rol visitante + Rate Limiting)
 app.MapPost("/api/auth/register", async (AppDbContext db, RegisterRequest nuevo) =>
 {
     var username = nuevo.Username?.Trim() ?? string.Empty;
-    if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(nuevo.Password))
-        return Results.BadRequest("Usuario y contraseña requeridos");
+    if (!regexUsuario.IsMatch(username))
+        return Results.BadRequest("El usuario debe tener entre 4 y 20 caracteres (solo letras, números, punto, guion o guion bajo).");
 
-    if (nuevo.Password.Length < 6)
-        return Results.BadRequest("La contraseña debe tener al menos 6 caracteres");
+    if (string.IsNullOrWhiteSpace(nuevo.Password) || !regexPasswordFuerte.IsMatch(nuevo.Password))
+        return Results.BadRequest("La contraseña debe tener mínimo 8 caracteres, una mayúscula, una minúscula, un número y un carácter especial.");
 
     if (await db.Usuarios.AnyAsync(u => u.Username == username))
-        return Results.BadRequest("El usuario ya existe");
+        return Results.BadRequest("No se pudo crear la cuenta con ese usuario.");
 
     var usuario = new Usuario
     {
@@ -199,7 +275,7 @@ app.MapPost("/api/auth/register", async (AppDbContext db, RegisterRequest nuevo)
     db.Usuarios.Add(usuario);
     await db.SaveChangesAsync();
     return Results.Ok(new { mensaje = "Cuenta creada con éxito" });
-});
+}).RequireRateLimiting("auth");
 
 // CREAR CITA (público desde la landing)
 app.MapPost("/api/citas", async (AppDbContext db, CitaRequest req) =>

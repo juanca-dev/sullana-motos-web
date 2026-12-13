@@ -22,12 +22,11 @@ export function proxy(request: NextRequest) {
   const hasValidSession = isJwtUnexpired(token);
   const { pathname } = request.nextUrl;
 
-  // 1. Proteger /admin: si no hay JWT vigente, redirigir a /login
+  // 1. Proteger /admin: si no hay cookie HttpOnly con JWT vigente, redirigir a /login
   if (pathname.startsWith("/admin")) {
     if (!hasValidSession) {
       const res = NextResponse.redirect(new URL("/login", request.url));
       res.cookies.delete("authToken");
-      res.cookies.delete("userRol");
       return res;
     }
   }

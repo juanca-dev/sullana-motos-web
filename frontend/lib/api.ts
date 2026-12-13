@@ -9,31 +9,29 @@ export function apiUrl(path: string): string {
   return `${API_URL}${normalized}`;
 }
 
-export function getAuthToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("authToken");
+// Petición autenticada usando la cookie HttpOnly (sin tokens en localStorage)
+export function authFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(apiUrl(path), {
+    ...init,
+    credentials: "include",
+  });
 }
 
-export function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  const token = getAuthToken();
-  return token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra };
-}
-
-export function saveSession(token: string, username: string, rol: string): void {
-  const maxAge = 60 * 60 * 8; // 8 horas (igual que el JWT del backend)
-  document.cookie = `authToken=${encodeURIComponent(token)}; path=/; max-age=${maxAge}; SameSite=Lax`;
-  document.cookie = `userRol=${encodeURIComponent(rol)}; path=/; max-age=${maxAge}; SameSite=Lax`;
-  localStorage.setItem("authToken", token);
-  localStorage.setItem("userRol", rol);
-  localStorage.setItem("userName", username);
-}
-
-export function clearSession(): void {
-  document.cookie = "authToken=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;";
-  document.cookie = "userRol=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC;";
-  localStorage.removeItem("authToken");
-  localStorage.removeItem("userRol");
-  localStorage.removeItem("userName");
+// Cierra sesión eliminando la cookie HttpOnly en el servidor
+export async function logoutSession(): Promise<void> {
+  try {
+    await fetch(apiUrl("/api/auth/logout"), {
+      method: "POST",
+      credentials: "include",
+    });
+  } catch {
+    // Si el backend no responde, igual limpiamos rastros legacy en cliente
+  }
+  if (typeof window !== "undefined") {
+    localStorage.removeItem("authToken");
+    localStorage.removeItem("userRol");
+    localStorage.removeItem("userName");
+  }
 }
 
 export async function registrarCotizacion(payload: {

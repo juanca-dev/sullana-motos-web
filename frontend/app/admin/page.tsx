@@ -8,7 +8,7 @@ import {
   ShoppingCart, FileText, Table as TableIcon, History, AlertTriangle
 } from "lucide-react";
 import { toast, Toaster } from "react-hot-toast";
-import { apiUrl, authHeaders, clearSession, getAuthToken } from "@/lib/api";
+import { apiUrl, authFetch, logoutSession } from "@/lib/api";
 
 // --- REPORTES ---
 import { jsPDF } from "jspdf"; 
@@ -115,11 +115,9 @@ export default function AdminDashboard() {
 
   const cargarVentasHoy = useCallback(async () => {
     try {
-      const res = await fetch(apiUrl("/api/ventas/hoy"), {
-        headers: authHeaders(),
-      });
+      const res = await authFetch("/api/ventas/hoy");
       if (res.status === 401) {
-        clearSession();
+        await logoutSession();
         router.replace("/login");
         return;
       }
@@ -134,11 +132,9 @@ export default function AdminDashboard() {
 
   const cargarCitas = useCallback(async () => {
     try {
-      const res = await fetch(apiUrl("/api/citas"), {
-        headers: authHeaders(),
-      });
+      const res = await authFetch("/api/citas");
       if (res.status === 401) {
-        clearSession();
+        await logoutSession();
         router.replace("/login");
         return;
       }
@@ -152,11 +148,9 @@ export default function AdminDashboard() {
 
   const cargarCotizaciones = useCallback(async () => {
     try {
-      const res = await fetch(apiUrl("/api/cotizaciones"), {
-        headers: authHeaders(),
-      });
+      const res = await authFetch("/api/cotizaciones");
       if (res.status === 401) {
-        clearSession();
+        await logoutSession();
         router.replace("/login");
         return;
       }
@@ -169,29 +163,42 @@ export default function AdminDashboard() {
   }, [router]);
 
   useEffect(() => {
-    const token = getAuthToken();
-    const savedRol = localStorage.getItem("userRol");
-    const savedName = localStorage.getItem("userName");
-
-    if (!token || !savedRol) {
-      // Sin JWT o rol en localStorage: limpiamos cookies también para evitar
-      // bucle de redirecciones con proxy.ts.
-      clearSession();
-      router.replace("/login");
-      return;
-    }
-
-    setUsuario({ nombre: savedName || "Usuario", rol: savedRol });
-    cargarProductos();
-    cargarVentasHoy();
-    cargarCitas();
-    cargarCotizaciones();
-    audioVenta.current = new Audio("https://assets.mixkit.co/active_storage/sfx/2012/2012-preview.mp3");
+    let cancelado = false;
+    const verificarSesion = async () => {
+      try {
+        // Verifica el JWT HttpOnly directamente en el servidor (.NET)
+        const res = await authFetch("/api/auth/me");
+        if (!res.ok) {
+          await logoutSession();
+          if (!cancelado) router.replace("/login");
+          return;
+        }
+        const data = (await res.json()) as { username?: string; rol?: string };
+        if (cancelado) return;
+        setUsuario({
+          nombre: data.username || "Usuario",
+          rol: data.rol || "visitante",
+        });
+        cargarProductos();
+        cargarVentasHoy();
+        cargarCitas();
+        cargarCotizaciones();
+        audioVenta.current = new Audio(
+          "https://assets.mixkit.co/active_storage/sfx/2012/2012-preview.mp3"
+        );
+      } catch {
+        if (!cancelado) toast.error("No se pudo verificar la sesión con el servidor");
+      }
+    };
+    verificarSesion();
+    return () => {
+      cancelado = true;
+    };
   }, [router, cargarProductos, cargarVentasHoy, cargarCitas, cargarCotizaciones]);
 
   const manejarErrorAuth = (status: number): boolean => {
     if (status === 401) {
-      clearSession();
+      logoutSession();
       toast.error("Sesión expirada. Vuelve a iniciar sesión.");
       router.replace("/login");
       return true;
@@ -203,11 +210,12 @@ export default function AdminDashboard() {
     return false;
   };
 
-  const cerrarSesion = () => {
-    // 🔒 Limpieza total de sesión
-    clearSession();
+  const cerrarSesion = async () => {
+    // 🔒 Elimina la cookie HttpOnly en el servidor
+    await logoutSession();
     toast.success("Sesión cerrada correctamente");
-    router.push("/");
+    router.replace("/");
+    router.refresh();
   };
 
   const abrirModalVenta = (p: Producto) => {
@@ -224,9 +232,9 @@ export default function AdminDashboard() {
 
     setVendiendo(true);
     try {
-      const res = await fetch(apiUrl(`/api/productos/${productoVenta.id}/vender`), {
+      const res = await authFetch(`/api/productos/${productoVenta.id}/vender`, {
         method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cantidad: cantidadVenta }),
       });
 
@@ -274,9 +282,8 @@ export default function AdminDashboard() {
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const res = await fetch(apiUrl("/api/upload"), {
+      const res = await authFetch("/api/upload", {
         method: "POST",
-        headers: authHeaders(),
         body: fd,
       });
       if (manejarErrorAuth(res.status)) return;
@@ -298,9 +305,9 @@ export default function AdminDashboard() {
 
   const cambiarEstadoCita = async (id: number, estado: Cita["estado"]) => {
     try {
-      const res = await fetch(apiUrl(`/api/citas/${id}/estado`), {
+      const res = await authFetch(`/api/citas/${id}/estado`, {
         method: "PATCH",
-        headers: authHeaders({ "Content-Type": "application/json" }),
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ estado }),
       });
       if (manejarErrorAuth(res.status)) return;
@@ -316,9 +323,8 @@ export default function AdminDashboard() {
   const eliminarCita = async (id: number) => {
     if (usuario.rol !== "admin") return toast.error("Solo administradores pueden eliminar citas");
     try {
-      const res = await fetch(apiUrl(`/api/citas/${id}`), {
+      const res = await authFetch(`/api/citas/${id}`, {
         method: "DELETE",
-        headers: authHeaders(),
       });
       if (manejarErrorAuth(res.status)) return;
       if (res.ok) {
@@ -332,9 +338,8 @@ export default function AdminDashboard() {
 
   const convertirCotizacionEnVenta = async (cot: Cotizacion) => {
     try {
-      const res = await fetch(apiUrl(`/api/cotizaciones/${cot.id}/convertir-venta`), {
+      const res = await authFetch(`/api/cotizaciones/${cot.id}/convertir-venta`, {
         method: "POST",
-        headers: authHeaders(),
       });
       if (manejarErrorAuth(res.status)) return;
       if (res.ok) {
@@ -352,9 +357,9 @@ export default function AdminDashboard() {
 
   const cancelarCotizacion = async (id: number) => {
     try {
-      const res = await fetch(apiUrl(`/api/cotizaciones/${id}/estado`), {
+      const res = await authFetch(`/api/cotizaciones/${id}/estado`, {
         method: "PATCH",
-        headers: authHeaders({ "Content-Type": "application/json" }),
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ estado: "cancelada" }),
       });
       if (manejarErrorAuth(res.status)) return;
@@ -370,9 +375,8 @@ export default function AdminDashboard() {
   const eliminarCotizacion = async (id: number) => {
     if (usuario.rol !== "admin") return toast.error("Solo administradores pueden eliminar cotizaciones");
     try {
-      const res = await fetch(apiUrl(`/api/cotizaciones/${id}`), {
+      const res = await authFetch(`/api/cotizaciones/${id}`, {
         method: "DELETE",
-        headers: authHeaders(),
       });
       if (manejarErrorAuth(res.status)) return;
       if (res.ok) {
@@ -386,12 +390,12 @@ export default function AdminDashboard() {
 
   const guardarProducto = async () => {
     if (!form.nombre || form.precio <= 0) return toast.error("Datos inválidos");
-    const url = isEditing ? apiUrl(`/api/productos/${form.id}`) : apiUrl("/api/productos");
+    const path = isEditing ? `/api/productos/${form.id}` : "/api/productos";
     const method = isEditing ? "PUT" : "POST";
     try {
-      const res = await fetch(url, {
+      const res = await authFetch(path, {
         method,
-        headers: authHeaders({ "Content-Type": "application/json" }),
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
       if (manejarErrorAuth(res.status)) return;
@@ -420,9 +424,8 @@ export default function AdminDashboard() {
 
   const confirmarEliminacion = async () => {
     if (!productToDelete) return;
-    const res = await fetch(apiUrl(`/api/productos/${productToDelete}`), {
+    const res = await authFetch(`/api/productos/${productToDelete}`, {
       method: "DELETE",
-      headers: authHeaders(),
     });
     if (manejarErrorAuth(res.status)) {
       setShowDeleteModal(false);
