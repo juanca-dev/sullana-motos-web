@@ -20,6 +20,8 @@ import { toast, Toaster } from "react-hot-toast"; // ✅ Agregado para las alert
 import CotizadorMantenimiento from "@/components/CotizadorMantenimiento";
 import DiagnosticoFallas from "@/components/DiagnosticoFallas";
 import AntesDespuesPaquetes from "@/components/AntesDespuesPaquetes";
+import EstadoTallerBadge from "@/components/EstadoTallerBadge";
+import MarcasAtendidas from "@/components/MarcasAtendidas";
 import CarritoCotizacion, {
   type ItemCotizacion,
 } from "@/components/CarritoCotizacion";
@@ -382,6 +384,7 @@ export default function LandingPage() {
             </span>
           </Link>
           <div className="flex items-center gap-4">
+            <EstadoTallerBadge />
             <button
               type="button"
               onClick={() => setCarritoAbierto(true)}
@@ -631,6 +634,9 @@ export default function LandingPage() {
           </div>
         </div>
       </section>
+
+      {/* MARCAS QUE ATENDEMOS */}
+      <MarcasAtendidas />
 
       {/* COTIZADOR INTERACTIVO DE MANTENIMIENTO */}
       <CotizadorMantenimiento
