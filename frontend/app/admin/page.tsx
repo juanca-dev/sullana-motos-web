@@ -25,15 +25,20 @@ interface Producto {
 }
 
 interface Venta {
-  id: string;
-  nombre: string;
-  hora: string;
+  id: number;
+  productoId: number;
+  nombreProducto: string;
+  cantidad: number;
+  precioUnitario: number;
   total: number;
+  fecha: string;
+  usuario: string;
 }
 
 export default function AdminDashboard() {
   const [productos, setProductos] = useState<Producto[]>([]);
   const [ventasRecientes, setVentasRecientes] = useState<Venta[]>([]);
+  const [cajaDelDia, setCajaDelDia] = useState(0);
   const [busqueda, setBusqueda] = useState("");
   const [usuario, setUsuario] = useState({ nombre: "", rol: "" });
   const [form, setForm] = useState({ id: 0, nombre: "", precio: 0, stock: 0, imagenUrl: "" });
@@ -47,7 +52,6 @@ export default function AdminDashboard() {
   // KPIs
   const totalItems = productos.length;
   const valorAlmacen = productos.reduce((acc, p) => acc + (p.precio * p.stock), 0);
-  const cajaDelDia = ventasRecientes.reduce((acc, v) => acc + v.total, 0);
   const alertasStock = productos.filter(p => p.stock < 5).length;
 
   const cargarProductos = useCallback(async () => {
@@ -57,6 +61,25 @@ export default function AdminDashboard() {
       setProductos(data);
     } catch { toast.error("Error de conexión"); }
   }, []);
+
+  const cargarVentasHoy = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl("/api/ventas/hoy"), {
+        headers: authHeaders(),
+      });
+      if (res.status === 401) {
+        clearSession();
+        router.replace("/login");
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      setCajaDelDia(Number(data.totalCaja) || 0);
+      setVentasRecientes(Array.isArray(data.ventas) ? data.ventas.slice(0, 5) : []);
+    } catch {
+      console.error("Error cargando ventas del día");
+    }
+  }, [router]);
 
   useEffect(() => {
     const token = getAuthToken();
@@ -73,8 +96,9 @@ export default function AdminDashboard() {
 
     setUsuario({ nombre: savedName || "Usuario", rol: savedRol });
     cargarProductos();
+    cargarVentasHoy();
     audioVenta.current = new Audio("https://assets.mixkit.co/active_storage/sfx/2012/2012-preview.mp3");
-  }, [router, cargarProductos]);
+  }, [router, cargarProductos, cargarVentasHoy]);
 
   const manejarErrorAuth = (status: number): boolean => {
     if (status === 401) {
@@ -100,27 +124,21 @@ export default function AdminDashboard() {
   const realizarVenta = async (p: Producto) => {
     if (p.stock <= 0) return toast.error("¡Sin Stock!");
     try {
-      const res = await fetch(apiUrl(`/api/productos/${p.id}`), {
-        method: "PUT",
+      const res = await fetch(apiUrl(`/api/productos/${p.id}/vender`), {
+        method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ ...p, stock: p.stock - 1 }),
+        body: JSON.stringify({ cantidad: 1 }),
       });
 
       if (manejarErrorAuth(res.status)) return;
 
       if (res.ok) {
         audioVenta.current?.play();
-        const ahora = new Date();
-        const nuevaVenta: Venta = {
-          // eslint-disable-next-line react-hooks/purity
-          id: `v-${ahora.getTime()}-${Math.floor(Math.random() * 1000)}`,
-          nombre: p.nombre,
-          hora: ahora.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          total: p.precio
-        };
-        setVentasRecientes(prev => [nuevaVenta, ...prev].slice(0, 5));
         toast.success(`Venta: ${p.nombre} 💰`);
-        cargarProductos();
+        await Promise.all([cargarProductos(), cargarVentasHoy()]);
+      } else {
+        const msg = await res.text();
+        toast.error(msg || "No se pudo registrar la venta");
       }
     } catch { toast.error("Error en la venta"); }
   };
@@ -294,8 +312,14 @@ export default function AdminDashboard() {
               {ventasRecientes.length === 0 ? <p className="text-[10px] text-gray-600 italic text-center py-4">Sin ventas...</p> : 
                 ventasRecientes.map(venta => (
                   <div key={venta.id} className="bg-[#0a0e17] p-4 rounded-2xl border border-gray-800 flex justify-between items-center transition-all hover:border-orange-500/30">
-                    <div><p className="text-[10px] font-bold text-white leading-tight">{venta.nombre}</p><p className="text-[9px] text-gray-500">{venta.hora}</p></div>
-                    <p className="text-orange-500 font-black text-xs">S/ {venta.total.toFixed(2)}</p>
+                    <div>
+                      <p className="text-[10px] font-bold text-white leading-tight">{venta.nombreProducto}</p>
+                      <p className="text-[9px] text-gray-500">
+                        {new Date(venta.fecha).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {venta.cantidad > 1 ? ` • x${venta.cantidad}` : ""}
+                      </p>
+                    </div>
+                    <p className="text-orange-500 font-black text-xs">S/ {Number(venta.total).toFixed(2)}</p>
                   </div>
                 ))
               }
@@ -306,7 +330,7 @@ export default function AdminDashboard() {
         <section className="lg:col-span-3 bg-[#161b22] rounded-[2.5rem] border border-gray-800 shadow-xl overflow-hidden h-fit">
           <div className="p-8 border-b border-gray-800 flex flex-col md:flex-row justify-between items-center gap-6 bg-[#1c2128]">
             <div className="flex items-center gap-4">
-              <button onClick={cargarProductos} className="p-3 bg-[#0a0e17] rounded-xl text-gray-500 hover:text-white transition-all"><RefreshCcw size={18}/></button>
+              <button onClick={() => { cargarProductos(); cargarVentasHoy(); }} className="p-3 bg-[#0a0e17] rounded-xl text-gray-500 hover:text-white transition-all"><RefreshCcw size={18}/></button>
               <div className="relative w-72">
                 <input placeholder="Buscar repuesto..." className="w-full bg-[#0a0e17] border border-gray-800 p-3 pl-12 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={busqueda} onChange={e=>setBusqueda(e.target.value)} />
                 <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-600" />

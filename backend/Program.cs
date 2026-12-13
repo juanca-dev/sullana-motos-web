@@ -50,6 +50,26 @@ builder.Services.AddCors(options => options.AddPolicy("Libre", policy =>
     policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
 
 var app = builder.Build();
+
+// Asegura que la tabla "ventas" exista en MariaDB sin tener que ejecutar SQL manual
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await db.Database.ExecuteSqlRawAsync("""
+        CREATE TABLE IF NOT EXISTS ventas (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            producto_id INT NOT NULL,
+            nombre_producto VARCHAR(255) NOT NULL,
+            cantidad INT NOT NULL DEFAULT 1,
+            precio_unitario DECIMAL(10,2) NOT NULL,
+            total DECIMAL(10,2) NOT NULL,
+            fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            usuario VARCHAR(100) NOT NULL DEFAULT '',
+            INDEX idx_ventas_fecha (fecha)
+        );
+        """);
+}
+
 app.UseCors("Libre");
 app.UseAuthentication();
 app.UseAuthorization();
@@ -160,16 +180,60 @@ app.MapPost("/api/productos", async (AppDbContext db, Producto nuevo) =>
     return Results.Created($"/api/productos/{nuevo.Id}", nuevo);
 }).RequireAuthorization();
 
-// VENTA RÁPIDA
-app.MapPost("/api/productos/{id}/vender", async (AppDbContext db, int id) =>
+// VENTA RÁPIDA (transacción: descuenta stock y registra la venta en MariaDB)
+app.MapPost("/api/productos/{id}/vender", async (
+    AppDbContext db,
+    ClaimsPrincipal user,
+    int id,
+    VentaRequest? req) =>
 {
-    var producto = await db.Productos.FindAsync(id);
-    if (producto is null) return Results.NotFound();
-    if (producto.Stock <= 0) return Results.BadRequest("Sin stock");
+    var cantidad = req?.Cantidad ?? 1;
+    if (cantidad <= 0) return Results.BadRequest("La cantidad debe ser mayor a 0");
 
-    producto.Stock -= 1;
+    await using var tx = await db.Database.BeginTransactionAsync();
+
+    var producto = await db.Productos.FindAsync(id);
+    if (producto is null) return Results.NotFound("Producto no encontrado");
+    if (producto.Stock < cantidad) return Results.BadRequest("Stock insuficiente");
+
+    producto.Stock -= cantidad;
+
+    var venta = new Venta
+    {
+        ProductoId = producto.Id,
+        NombreProducto = producto.Nombre,
+        Cantidad = cantidad,
+        PrecioUnitario = producto.Precio,
+        Total = producto.Precio * cantidad,
+        Fecha = DateTime.Now,
+        Usuario = user.Identity?.Name ?? "staff",
+    };
+
+    db.Ventas.Add(venta);
     await db.SaveChangesAsync();
-    return Results.Ok(new { nuevoStock = producto.Stock });
+    await tx.CommitAsync();
+
+    return Results.Ok(new { nuevoStock = producto.Stock, venta });
+}).RequireAuthorization();
+
+// VENTAS DEL DÍA (para KPI Caja del Día e historial reciente persistente)
+app.MapGet("/api/ventas/hoy", async (AppDbContext db) =>
+{
+    var inicioDia = DateTime.Today;
+    var finDia = inicioDia.AddDays(1);
+
+    var ventasHoy = await db.Ventas
+        .Where(v => v.Fecha >= inicioDia && v.Fecha < finDia)
+        .OrderByDescending(v => v.Fecha)
+        .ToListAsync();
+
+    var totalCaja = ventasHoy.Sum(v => v.Total);
+    return Results.Ok(new
+    {
+        totalCaja,
+        cantidadVentas = ventasHoy.Count,
+        ventas = ventasHoy,
+    });
 }).RequireAuthorization();
 
 // ACTUALIZAR PRODUCTO
@@ -202,3 +266,4 @@ app.Run();
 
 record LoginRequest(string Username, string Password);
 record RegisterRequest(string Username, string Password);
+record VentaRequest(int Cantidad = 1);

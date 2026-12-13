@@ -6,7 +6,8 @@ public class AppDbContext : DbContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
 
-    // Aquí le decimos que use la tabla "productos" de HeidiSQL
+    // Tablas en MariaDB (db_empresa_lab)
     public DbSet<Producto> Productos => Set<Producto>();
     public DbSet<Usuario> Usuarios => Set<Usuario>();
+    public DbSet<Venta> Ventas => Set<Venta>();
 }
