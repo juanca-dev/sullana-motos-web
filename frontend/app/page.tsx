@@ -2,7 +2,7 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, registrarCotizacion } from "@/lib/api";
 import {
   Search,
   Wrench,
@@ -130,9 +130,27 @@ export default function LandingPage() {
     setCarrito((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const enviarCarritoWhatsApp = () => {
+  const enviarCarritoWhatsApp = async () => {
     if (carrito.length === 0) return;
     const total = carrito.reduce((acc, item) => acc + item.precio * item.cantidad, 0);
+    const resumen = carrito.map((i) => `${i.cantidad}x ${i.nombre}`).join(", ");
+    const detalleJson = JSON.stringify(
+      carrito.map((i) => ({
+        productoId: i.id,
+        nombre: i.nombre,
+        cantidad: i.cantidad,
+        precioUnitario: i.precio,
+      }))
+    );
+
+    const codigoReal = await registrarCotizacion({
+      tipo: "repuestos",
+      resumen,
+      detalleJson,
+      total,
+    });
+    const lineaCodigo = codigoReal ? `\n🔖 *Código:* ${codigoReal}\n` : "\n";
+
     const lista = carrito
       .map(
         (item) =>
@@ -141,7 +159,7 @@ export default function LandingPage() {
       .join("\n");
 
     abrirWhatsApp(
-      `🛍️ *COTIZACIÓN DE REPUESTOS*\n\nHola Sullana Motos, deseo cotizar y consultar disponibilidad de estos productos:\n\n${lista}\n\n💰 *Total estimado:* S/. ${total.toFixed(2)}\n\n¿Tienen todo disponible para recoger o envío?`
+      `🛍️ *COTIZACIÓN DE REPUESTOS*\n\nHola Sullana Motos, deseo cotizar y consultar disponibilidad de estos productos:${lineaCodigo}\n${lista}\n\n💰 *Total estimado:* S/. ${total.toFixed(2)}\n\n¿Tienen todo disponible para recoger o envío?`
     );
   };
 

@@ -1,6 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -87,6 +88,22 @@ using (var scope = app.Services.CreateScope())
         "ALTER TABLE productos ADD COLUMN IF NOT EXISTS categoria VARCHAR(60) NOT NULL DEFAULT 'General';");
     await db.Database.ExecuteSqlRawAsync(
         "ALTER TABLE productos ADD COLUMN IF NOT EXISTS compatibilidad VARCHAR(180) NULL;");
+
+    await db.Database.ExecuteSqlRawAsync("""
+        CREATE TABLE IF NOT EXISTS cotizaciones (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(24) NOT NULL DEFAULT '',
+            tipo VARCHAR(20) NOT NULL DEFAULT 'repuestos',
+            cliente_nombre VARCHAR(120) NOT NULL DEFAULT 'Cliente Web',
+            resumen VARCHAR(300) NOT NULL DEFAULT '',
+            detalle_json TEXT NOT NULL,
+            total DECIMAL(10,2) NOT NULL DEFAULT 0,
+            estado VARCHAR(20) NOT NULL DEFAULT 'pendiente',
+            fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_cotizaciones_fecha (fecha),
+            INDEX idx_cotizaciones_codigo (codigo)
+        );
+        """);
 }
 
 // Archivos estáticos para fotos subidas al taller (wwwroot/uploads)
@@ -215,6 +232,35 @@ app.MapPost("/api/citas", async (AppDbContext db, CitaRequest req) =>
     db.Citas.Add(cita);
     await db.SaveChangesAsync();
     return Results.Created($"/api/citas/{cita.Id}", cita);
+});
+
+// CREAR COTIZACIÓN (público desde la landing al generar PDF o enviar WhatsApp)
+app.MapPost("/api/cotizaciones", async (AppDbContext db, CotizacionRequest req) =>
+{
+    var tipo = (req.Tipo?.Trim().ToLowerInvariant() == "mantenimiento") ? "mantenimiento" : "repuestos";
+    if (req.Total <= 0) return Results.BadRequest("El total debe ser mayor a 0");
+
+    var cot = new Cotizacion
+    {
+        Tipo = tipo,
+        ClienteNombre = string.IsNullOrWhiteSpace(req.ClienteNombre) ? "Cliente Web" : req.ClienteNombre.Trim(),
+        Resumen = (req.Resumen ?? string.Empty).Trim().Length > 300
+            ? req.Resumen!.Trim()[..300]
+            : (req.Resumen?.Trim() ?? string.Empty),
+        DetalleJson = string.IsNullOrWhiteSpace(req.DetalleJson) ? "[]" : req.DetalleJson,
+        Total = req.Total,
+        Estado = "pendiente",
+        Fecha = DateTime.Now,
+    };
+
+    db.Cotizaciones.Add(cot);
+    await db.SaveChangesAsync();
+
+    // Código correlativo único (ej. COT-2026-0001)
+    cot.Codigo = $"COT-{cot.Fecha.Year}-{cot.Id:D4}";
+    await db.SaveChangesAsync();
+
+    return Results.Created($"/api/cotizaciones/{cot.Id}", cot);
 });
 
 // --- RUTAS PROTEGIDAS CON JWT ---
@@ -385,6 +431,105 @@ app.MapPost("/api/upload", async (HttpRequest request, IFormFile file) =>
 .RequireAuthorization()
 .DisableAntiforgery();
 
+// GESTIÓN DE COTIZACIONES (panel admin)
+app.MapGet("/api/cotizaciones", async (AppDbContext db) =>
+    await db.Cotizaciones
+        .OrderByDescending(c => c.Fecha)
+        .Take(100)
+        .ToListAsync())
+    .RequireAuthorization();
+
+app.MapPost("/api/cotizaciones/{id}/convertir-venta", async (
+    AppDbContext db,
+    ClaimsPrincipal user,
+    int id) =>
+{
+    var cot = await db.Cotizaciones.FindAsync(id);
+    if (cot is null) return Results.NotFound("Cotización no encontrada");
+    if (cot.Estado == "vendida") return Results.BadRequest("Esta cotización ya fue convertida en venta");
+    if (cot.Estado == "cancelada") return Results.BadRequest("No se puede convertir una cotización cancelada");
+
+    var vendedor = user.Identity?.Name ?? "staff";
+    await using var tx = await db.Database.BeginTransactionAsync();
+
+    if (cot.Tipo == "repuestos")
+    {
+        var items = JsonSerializer.Deserialize<List<ItemCotizacionDto>>(
+            cot.DetalleJson,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
+        ) ?? [];
+
+        if (items.Count == 0)
+            return Results.BadRequest("La cotización no contiene repuestos válidos");
+
+        foreach (var item in items)
+        {
+            var producto = await db.Productos.FindAsync(item.ProductoId);
+            if (producto is null)
+                return Results.BadRequest($"El repuesto '{item.Nombre}' ya no existe en inventario");
+            if (producto.Stock < item.Cantidad)
+                return Results.BadRequest($"Stock insuficiente para '{producto.Nombre}' (disponible: {producto.Stock})");
+
+            producto.Stock -= item.Cantidad;
+            db.Ventas.Add(new Venta
+            {
+                ProductoId = producto.Id,
+                NombreProducto = producto.Nombre,
+                Cantidad = item.Cantidad,
+                PrecioUnitario = producto.Precio,
+                Total = producto.Precio * item.Cantidad,
+                Fecha = DateTime.Now,
+                Usuario = vendedor,
+            });
+        }
+    }
+    else
+    {
+        // Cotización de mantenimiento: suma a Caja del Día como servicio de taller
+        db.Ventas.Add(new Venta
+        {
+            ProductoId = 0,
+            NombreProducto = $"Servicio ({cot.Codigo}): {cot.Resumen}",
+            Cantidad = 1,
+            PrecioUnitario = cot.Total,
+            Total = cot.Total,
+            Fecha = DateTime.Now,
+            Usuario = vendedor,
+        });
+    }
+
+    cot.Estado = "vendida";
+    await db.SaveChangesAsync();
+    await tx.CommitAsync();
+
+    return Results.Ok(new { mensaje = $"Cotización {cot.Codigo} convertida en venta", cotizacion = cot });
+}).RequireAuthorization();
+
+app.MapPatch("/api/cotizaciones/{id}/estado", async (AppDbContext db, int id, CitaEstadoRequest req) =>
+{
+    var permitidos = new[] { "pendiente", "vendida", "cancelada" };
+    var estado = req.Estado?.Trim().ToLowerInvariant() ?? string.Empty;
+    if (!permitidos.Contains(estado))
+        return Results.BadRequest("Estado inválido");
+
+    var cot = await db.Cotizaciones.FindAsync(id);
+    if (cot is null) return Results.NotFound();
+
+    cot.Estado = estado;
+    await db.SaveChangesAsync();
+    return Results.Ok(cot);
+}).RequireAuthorization();
+
+app.MapDelete("/api/cotizaciones/{id}", async (AppDbContext db, int id) =>
+{
+    var cot = await db.Cotizaciones.FindAsync(id);
+    if (cot is null) return Results.NotFound();
+
+    db.Cotizaciones.Remove(cot);
+    await db.SaveChangesAsync();
+    return Results.NoContent();
+}).RequireAuthorization(policy => policy.RequireRole("admin"));
+
 app.Run();
 
 record LoginRequest(string Username, string Password);
@@ -392,3 +537,5 @@ record RegisterRequest(string Username, string Password);
 record VentaRequest(int Cantidad = 1);
 record CitaRequest(string? ClienteNombre, string? Telefono, string? Moto, string Fecha, string Hora);
 record CitaEstadoRequest(string Estado);
+record CotizacionRequest(string Tipo, string? ClienteNombre, string Resumen, string DetalleJson, decimal Total);
+record ItemCotizacionDto(int ProductoId, string Nombre, int Cantidad, decimal PrecioUnitario);

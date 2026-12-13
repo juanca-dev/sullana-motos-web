@@ -48,6 +48,18 @@ interface Cita {
   fechaRegistro: string;
 }
 
+interface Cotizacion {
+  id: number;
+  codigo: string;
+  tipo: "repuestos" | "mantenimiento";
+  clienteNombre: string;
+  resumen: string;
+  detalleJson: string;
+  total: number;
+  estado: "pendiente" | "vendida" | "cancelada";
+  fecha: string;
+}
+
 interface Venta {
   id: number;
   productoId: number;
@@ -63,7 +75,8 @@ export default function AdminDashboard() {
   const [productos, setProductos] = useState<Producto[]>([]);
   const [ventasRecientes, setVentasRecientes] = useState<Venta[]>([]);
   const [citas, setCitas] = useState<Cita[]>([]);
-  const [vistaActiva, setVistaActiva] = useState<"inventario" | "citas">("inventario");
+  const [cotizaciones, setCotizaciones] = useState<Cotizacion[]>([]);
+  const [vistaActiva, setVistaActiva] = useState<"inventario" | "citas" | "cotizaciones">("inventario");
   const [cajaDelDia, setCajaDelDia] = useState(0);
   const [busqueda, setBusqueda] = useState("");
   const [usuario, setUsuario] = useState({ nombre: "", rol: "" });
@@ -137,6 +150,24 @@ export default function AdminDashboard() {
     }
   }, [router]);
 
+  const cargarCotizaciones = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl("/api/cotizaciones"), {
+        headers: authHeaders(),
+      });
+      if (res.status === 401) {
+        clearSession();
+        router.replace("/login");
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      setCotizaciones(Array.isArray(data) ? data : []);
+    } catch {
+      console.error("Error cargando cotizaciones");
+    }
+  }, [router]);
+
   useEffect(() => {
     const token = getAuthToken();
     const savedRol = localStorage.getItem("userRol");
@@ -154,8 +185,9 @@ export default function AdminDashboard() {
     cargarProductos();
     cargarVentasHoy();
     cargarCitas();
+    cargarCotizaciones();
     audioVenta.current = new Audio("https://assets.mixkit.co/active_storage/sfx/2012/2012-preview.mp3");
-  }, [router, cargarProductos, cargarVentasHoy, cargarCitas]);
+  }, [router, cargarProductos, cargarVentasHoy, cargarCitas, cargarCotizaciones]);
 
   const manejarErrorAuth = (status: number): boolean => {
     if (status === 401) {
@@ -298,6 +330,60 @@ export default function AdminDashboard() {
     }
   };
 
+  const convertirCotizacionEnVenta = async (cot: Cotizacion) => {
+    try {
+      const res = await fetch(apiUrl(`/api/cotizaciones/${cot.id}/convertir-venta`), {
+        method: "POST",
+        headers: authHeaders(),
+      });
+      if (manejarErrorAuth(res.status)) return;
+      if (res.ok) {
+        audioVenta.current?.play();
+        toast.success(`Cotización ${cot.codigo} convertida en venta 💰`);
+        await Promise.all([cargarProductos(), cargarVentasHoy(), cargarCotizaciones()]);
+      } else {
+        const msg = await res.text();
+        toast.error(msg || "No se pudo convertir la cotización");
+      }
+    } catch {
+      toast.error("Error convirtiendo cotización");
+    }
+  };
+
+  const cancelarCotizacion = async (id: number) => {
+    try {
+      const res = await fetch(apiUrl(`/api/cotizaciones/${id}/estado`), {
+        method: "PATCH",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ estado: "cancelada" }),
+      });
+      if (manejarErrorAuth(res.status)) return;
+      if (res.ok) {
+        toast.success("Cotización cancelada");
+        cargarCotizaciones();
+      }
+    } catch {
+      toast.error("Error cancelando cotización");
+    }
+  };
+
+  const eliminarCotizacion = async (id: number) => {
+    if (usuario.rol !== "admin") return toast.error("Solo administradores pueden eliminar cotizaciones");
+    try {
+      const res = await fetch(apiUrl(`/api/cotizaciones/${id}`), {
+        method: "DELETE",
+        headers: authHeaders(),
+      });
+      if (manejarErrorAuth(res.status)) return;
+      if (res.ok) {
+        toast.success("Cotización eliminada");
+        cargarCotizaciones();
+      }
+    } catch {
+      toast.error("Error eliminando cotización");
+    }
+  };
+
   const guardarProducto = async () => {
     if (!form.nombre || form.precio <= 0) return toast.error("Datos inválidos");
     const url = isEditing ? apiUrl(`/api/productos/${form.id}`) : apiUrl("/api/productos");
@@ -380,6 +466,7 @@ export default function AdminDashboard() {
   });
 
   const citasPendientes = citas.filter((c) => c.estado === "pendiente").length;
+  const cotizacionesPendientes = cotizaciones.filter((c) => c.estado === "pendiente").length;
 
   return (
     <main className="min-h-screen bg-[#0a0e17] text-white p-6 font-sans relative">
@@ -602,7 +689,7 @@ export default function AdminDashboard() {
 
         <section className="lg:col-span-3 bg-[#161b22] rounded-[2.5rem] border border-gray-800 shadow-xl overflow-hidden h-fit">
           <div className="p-8 border-b border-gray-800 flex flex-col md:flex-row justify-between items-center gap-6 bg-[#1c2128]">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 onClick={() => setVistaActiva("inventario")}
                 className={`px-5 py-2.5 rounded-2xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 transition-all ${
@@ -621,16 +708,31 @@ export default function AdminDashboard() {
                     : "bg-[#0a0e17] text-gray-400 border border-gray-800 hover:text-white"
                 }`}
               >
-                <Calendar size={14} /> Agenda de Citas
+                <Calendar size={14} /> Citas
                 {citasPendientes > 0 && (
                   <span className="bg-white/20 text-white px-2 py-0.5 rounded-full text-[9px]">
                     {citasPendientes}
                   </span>
                 )}
               </button>
+              <button
+                onClick={() => setVistaActiva("cotizaciones")}
+                className={`px-5 py-2.5 rounded-2xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 transition-all ${
+                  vistaActiva === "cotizaciones"
+                    ? "bg-orange-600 text-white shadow-lg shadow-orange-900/30"
+                    : "bg-[#0a0e17] text-gray-400 border border-gray-800 hover:text-white"
+                }`}
+              >
+                <FileText size={14} /> Cotizaciones
+                {cotizacionesPendientes > 0 && (
+                  <span className="bg-white/20 text-white px-2 py-0.5 rounded-full text-[9px]">
+                    {cotizacionesPendientes}
+                  </span>
+                )}
+              </button>
             </div>
             <div className="flex items-center gap-4">
-              <button onClick={() => { cargarProductos(); cargarVentasHoy(); cargarCitas(); }} className="p-3 bg-[#0a0e17] rounded-xl text-gray-500 hover:text-white transition-all"><RefreshCcw size={18}/></button>
+              <button onClick={() => { cargarProductos(); cargarVentasHoy(); cargarCitas(); cargarCotizaciones(); }} className="p-3 bg-[#0a0e17] rounded-xl text-gray-500 hover:text-white transition-all"><RefreshCcw size={18}/></button>
               {vistaActiva === "inventario" && (
                 <div className="relative w-72">
                   <input placeholder="Buscar repuesto, categoría o moto..." className="w-full bg-[#0a0e17] border border-gray-800 p-3 pl-12 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={busqueda} onChange={e=>setBusqueda(e.target.value)} />
@@ -673,7 +775,7 @@ export default function AdminDashboard() {
               </tbody>
             </table>
           </div>
-          ) : (
+          ) : vistaActiva === "citas" ? (
           <div className="overflow-x-auto p-4">
             {citas.length === 0 ? (
               <p className="text-center text-gray-500 text-xs py-16">
@@ -742,6 +844,89 @@ export default function AdminDashboard() {
                             onClick={() => eliminarCita(c.id)}
                             className="p-2.5 bg-red-600/20 text-red-400 hover:bg-red-600 hover:text-white rounded-xl transition-all"
                             title="Eliminar cita"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          ) : (
+          <div className="overflow-x-auto p-4">
+            {cotizaciones.length === 0 ? (
+              <p className="text-center text-gray-500 text-xs py-16">
+                No hay cotizaciones registradas todavía. Cuando un cliente descargue una Proforma PDF o cotice por WhatsApp, aparecerá aquí.
+              </p>
+            ) : (
+              <table className="w-full text-left">
+                <thead className="bg-[#0a0e17] text-[10px] text-gray-500 uppercase font-black">
+                  <tr>
+                    <th className="p-5">CÓDIGO / FECHA</th>
+                    <th className="p-5">TIPO Y DETALLE</th>
+                    <th className="p-5">TOTAL</th>
+                    <th className="p-5">ESTADO</th>
+                    <th className="p-5 text-center">ACCIONES</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cotizaciones.map((cot) => (
+                    <tr key={cot.id} className="border-b border-gray-800/30 hover:bg-white/5 transition-all">
+                      <td className="p-4">
+                        <p className="font-black text-orange-400 text-xs">{cot.codigo}</p>
+                        <p className="text-[10px] text-gray-500">
+                          {new Date(cot.fecha).toLocaleString("es-PE", { dateStyle: "short", timeStyle: "short" })}
+                        </p>
+                      </td>
+                      <td className="p-4 max-w-xs">
+                        <span className={`inline-block px-2 py-0.5 rounded-md text-[9px] font-black uppercase mb-1 ${
+                          cot.tipo === "repuestos"
+                            ? "bg-blue-500/15 text-blue-400"
+                            : "bg-purple-500/15 text-purple-400"
+                        }`}>
+                          {cot.tipo}
+                        </span>
+                        <p className="text-xs text-gray-200 font-medium line-clamp-2">{cot.resumen}</p>
+                      </td>
+                      <td className="p-4 font-black text-white text-sm">
+                        S/. {Number(cot.total).toFixed(2)}
+                      </td>
+                      <td className="p-4">
+                        <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest ${
+                          cot.estado === "pendiente" ? "bg-yellow-500/15 text-yellow-400 border border-yellow-500/30" :
+                          cot.estado === "vendida" ? "bg-green-500/15 text-green-400 border border-green-500/30" :
+                          "bg-red-500/15 text-red-400 border border-red-500/30"
+                        }`}>
+                          {cot.estado}
+                        </span>
+                      </td>
+                      <td className="p-4 flex justify-center gap-2">
+                        {cot.estado === "pendiente" && (
+                          <button
+                            onClick={() => convertirCotizacionEnVenta(cot)}
+                            className="px-3 py-2 bg-green-600/20 text-green-400 hover:bg-green-600 hover:text-white rounded-xl text-[10px] font-black uppercase transition-all flex items-center gap-1.5"
+                            title="Descuenta stock y suma a Caja del Día"
+                          >
+                            <ShoppingCart size={13} /> A Venta
+                          </button>
+                        )}
+                        {cot.estado === "pendiente" && (
+                          <button
+                            onClick={() => cancelarCotizacion(cot.id)}
+                            className="p-2.5 bg-yellow-600/20 text-yellow-400 hover:bg-yellow-600 hover:text-white rounded-xl transition-all"
+                            title="Cancelar cotización"
+                          >
+                            <XCircle size={16} />
+                          </button>
+                        )}
+                        {usuario.rol === "admin" && (
+                          <button
+                            onClick={() => eliminarCotizacion(cot.id)}
+                            className="p-2.5 bg-red-600/20 text-red-400 hover:bg-red-600 hover:text-white rounded-xl transition-all"
+                            title="Eliminar cotización"
                           >
                             <Trash2 size={16} />
                           </button>

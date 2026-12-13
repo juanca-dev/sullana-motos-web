@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { descargarProformaMantenimiento } from "@/lib/proformaPdf";
+import { registrarCotizacion } from "@/lib/api";
 
 interface TipoMoto {
   id: string;
@@ -125,32 +126,54 @@ export default function CotizadorMantenimiento({
     };
   }, [seleccionados, tipoActual]);
 
-  const enviarCotizacion = () => {
+  const guardarEnBd = async () => {
+    const resumen = `${tipoActual.nombre}: ${items.map((s) => s.nombre).join(", ")}`;
+    const detalleJson = JSON.stringify({
+      tipoMoto: tipoActual.nombre,
+      tiempoAprox: formatearTiempo(minutosTotales),
+      servicios: items.map((s) => ({
+        nombre: s.nombre,
+        precio: s.precioAjustado,
+      })),
+    });
+    return registrarCotizacion({
+      tipo: "mantenimiento",
+      resumen,
+      detalleJson,
+      total: totalEstimado,
+    });
+  };
+
+  const enviarCotizacion = async () => {
     if (items.length === 0) {
       toast.error("Selecciona al menos un servicio para cotizar");
       return;
     }
+    const codigoReal = await guardarEnBd();
+    const lineaCodigo = codigoReal ? `\n🔖 *Código:* ${codigoReal}` : "";
     const detalle = items
       .map((s) => `• ${s.nombre} (~S/. ${s.precioAjustado})`)
       .join("\n");
 
     onEnviarWhatsApp(
-      `🛠️ *COTIZACIÓN DE MANTENIMIENTO*\n\nHola Sullana Motos, armé esta cotización en su web:\n\n🏍️ *Tipo de moto:* ${tipoActual.nombre}\n📋 *Servicios:*\n${detalle}\n\n💰 *Estimado web:* S/. ${totalEstimado.toFixed(2)}\n⏱️ *Tiempo aprox.:* ${formatearTiempo(minutosTotales)}\n\n¿Me confirman disponibilidad y precio final?`
+      `🛠️ *COTIZACIÓN DE MANTENIMIENTO*\n\nHola Sullana Motos, armé esta cotización en su web:${lineaCodigo}\n🏍️ *Tipo de moto:* ${tipoActual.nombre}\n📋 *Servicios:*\n${detalle}\n\n💰 *Estimado web:* S/. ${totalEstimado.toFixed(2)}\n⏱️ *Tiempo aprox.:* ${formatearTiempo(minutosTotales)}\n\n¿Me confirman disponibilidad y precio final?`
     );
   };
 
-  const descargarPdf = () => {
+  const descargarPdf = async () => {
     if (items.length === 0) {
       toast.error("Selecciona al menos un servicio para generar la proforma");
       return;
     }
+    const codigoReal = await guardarEnBd();
     const cod = descargarProformaMantenimiento({
       tipoMoto: tipoActual.nombre,
       tiempoAprox: formatearTiempo(minutosTotales),
       servicios: items,
       totalEstimado,
+      codigo: codigoReal,
     });
-    toast.success(`Proforma ${cod} descargada en PDF`);
+    toast.success(`Proforma ${cod} guardada y descargada en PDF`);
   };
 
   const agendarEsteServicio = () => {

@@ -4,6 +4,7 @@ import Image from "next/image";
 import { X, Trash2, MessageCircle, ShoppingBag, Plus, Minus, FileDown } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { descargarProformaRepuestos } from "@/lib/proformaPdf";
+import { registrarCotizacion } from "@/lib/api";
 
 export interface ItemCotizacion {
   id: number;
@@ -169,9 +170,26 @@ export default function CarritoCotizacion({
             </button>
             <button
               type="button"
-              onClick={() => {
-                const cod = descargarProformaRepuestos(items);
-                toast.success(`Proforma ${cod} descargada en PDF`);
+              onClick={async () => {
+                const resumen = items
+                  .map((i) => `${i.cantidad}x ${i.nombre}`)
+                  .join(", ");
+                const detalleJson = JSON.stringify(
+                  items.map((i) => ({
+                    productoId: i.id,
+                    nombre: i.nombre,
+                    cantidad: i.cantidad,
+                    precioUnitario: i.precio,
+                  }))
+                );
+                const codigoReal = await registrarCotizacion({
+                  tipo: "repuestos",
+                  resumen,
+                  detalleJson,
+                  total,
+                });
+                const cod = descargarProformaRepuestos(items, codigoReal);
+                toast.success(`Proforma ${cod} guardada y descargada en PDF`);
               }}
               className="w-full bg-white/5 hover:bg-orange-600/20 border border-gray-800 hover:border-orange-500/50 text-gray-200 hover:text-orange-400 py-3.5 rounded-2xl font-black uppercase text-[10px] tracking-widest flex items-center justify-center gap-2 transition-all cursor-pointer"
             >

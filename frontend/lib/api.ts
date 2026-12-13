@@ -35,3 +35,24 @@ export function clearSession(): void {
   localStorage.removeItem("userRol");
   localStorage.removeItem("userName");
 }
+
+export async function registrarCotizacion(payload: {
+  tipo: "repuestos" | "mantenimiento";
+  clienteNombre?: string;
+  resumen: string;
+  detalleJson: string;
+  total: number;
+}): Promise<string | undefined> {
+  try {
+    const res = await fetch(apiUrl("/api/cotizaciones"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as { codigo?: string };
+    return data.codigo;
+  } catch {
+    return undefined;
+  }
+}
