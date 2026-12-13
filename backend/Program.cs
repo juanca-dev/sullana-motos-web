@@ -51,7 +51,7 @@ builder.Services.AddCors(options => options.AddPolicy("Libre", policy =>
 
 var app = builder.Build();
 
-// Asegura que la tabla "ventas" exista en MariaDB sin tener que ejecutar SQL manual
+// Asegura que las tablas/columnas nuevas existan en MariaDB sin ejecutar SQL manual
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -68,7 +68,31 @@ using (var scope = app.Services.CreateScope())
             INDEX idx_ventas_fecha (fecha)
         );
         """);
+
+    await db.Database.ExecuteSqlRawAsync("""
+        CREATE TABLE IF NOT EXISTS citas (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            cliente_nombre VARCHAR(120) NOT NULL DEFAULT '',
+            telefono VARCHAR(30) NOT NULL DEFAULT '',
+            moto VARCHAR(120) NOT NULL DEFAULT '',
+            fecha VARCHAR(10) NOT NULL,
+            hora VARCHAR(5) NOT NULL,
+            estado VARCHAR(20) NOT NULL DEFAULT 'pendiente',
+            fecha_registro DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_citas_fecha (fecha, hora)
+        );
+        """);
+
+    await db.Database.ExecuteSqlRawAsync(
+        "ALTER TABLE productos ADD COLUMN IF NOT EXISTS categoria VARCHAR(60) NOT NULL DEFAULT 'General';");
+    await db.Database.ExecuteSqlRawAsync(
+        "ALTER TABLE productos ADD COLUMN IF NOT EXISTS compatibilidad VARCHAR(180) NULL;");
 }
+
+// Archivos estáticos para fotos subidas al taller (wwwroot/uploads)
+var uploadsDir = Path.Combine(app.Environment.ContentRootPath, "wwwroot", "uploads");
+Directory.CreateDirectory(uploadsDir);
+app.UseStaticFiles();
 
 app.UseCors("Libre");
 app.UseAuthentication();
@@ -160,6 +184,39 @@ app.MapPost("/api/auth/register", async (AppDbContext db, RegisterRequest nuevo)
     return Results.Ok(new { mensaje = "Cuenta creada con éxito" });
 });
 
+// CREAR CITA (público desde la landing)
+app.MapPost("/api/citas", async (AppDbContext db, CitaRequest req) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Fecha) || string.IsNullOrWhiteSpace(req.Hora))
+        return Results.BadRequest("Fecha y hora son requeridas");
+
+    if (DateOnly.TryParse(req.Fecha, out var fechaCita) && fechaCita < DateOnly.FromDateTime(DateTime.Today))
+        return Results.BadRequest("No se puede agendar en una fecha pasada");
+
+    var existeCruce = await db.Citas.AnyAsync(c =>
+        c.Fecha == req.Fecha &&
+        c.Hora == req.Hora &&
+        c.Estado != "cancelada");
+
+    if (existeCruce)
+        return Results.Conflict("Ese horario ya está reservado. Por favor elige otra hora.");
+
+    var cita = new Cita
+    {
+        ClienteNombre = string.IsNullOrWhiteSpace(req.ClienteNombre) ? "Cliente Web" : req.ClienteNombre.Trim(),
+        Telefono = req.Telefono?.Trim() ?? string.Empty,
+        Moto = string.IsNullOrWhiteSpace(req.Moto) ? "No especificada" : req.Moto.Trim(),
+        Fecha = req.Fecha.Trim(),
+        Hora = req.Hora.Trim(),
+        Estado = "pendiente",
+        FechaRegistro = DateTime.Now,
+    };
+
+    db.Citas.Add(cita);
+    await db.SaveChangesAsync();
+    return Results.Created($"/api/citas/{cita.Id}", cita);
+});
+
 // --- RUTAS PROTEGIDAS CON JWT ---
 
 // VERIFICAR SESIÓN ACTUAL
@@ -175,6 +232,8 @@ app.MapGet("/api/auth/me", (ClaimsPrincipal user) =>
 app.MapPost("/api/productos", async (AppDbContext db, Producto nuevo) =>
 {
     nuevo.FechaRegistro = DateTime.Now;
+    nuevo.Categoria = string.IsNullOrWhiteSpace(nuevo.Categoria) ? "General" : nuevo.Categoria.Trim();
+    nuevo.Compatibilidad = string.IsNullOrWhiteSpace(nuevo.Compatibilidad) ? null : nuevo.Compatibilidad.Trim();
     db.Productos.Add(nuevo);
     await db.SaveChangesAsync();
     return Results.Created($"/api/productos/{nuevo.Id}", nuevo);
@@ -246,6 +305,8 @@ app.MapPut("/api/productos/{id}", async (AppDbContext db, int id, Producto actua
     producto.Precio = actualizado.Precio;
     producto.Stock = actualizado.Stock;
     producto.ImagenUrl = actualizado.ImagenUrl;
+    producto.Categoria = string.IsNullOrWhiteSpace(actualizado.Categoria) ? "General" : actualizado.Categoria.Trim();
+    producto.Compatibilidad = string.IsNullOrWhiteSpace(actualizado.Compatibilidad) ? null : actualizado.Compatibilidad.Trim();
 
     await db.SaveChangesAsync();
     return Results.NoContent();
@@ -262,8 +323,72 @@ app.MapDelete("/api/productos/{id}", async (AppDbContext db, int id) =>
     return Results.NoContent();
 }).RequireAuthorization(policy => policy.RequireRole("admin"));
 
+// AGENDA DE CITAS (panel admin)
+app.MapGet("/api/citas", async (AppDbContext db) =>
+    await db.Citas
+        .OrderByDescending(c => c.Fecha)
+        .ThenByDescending(c => c.Hora)
+        .Take(100)
+        .ToListAsync())
+    .RequireAuthorization();
+
+app.MapPatch("/api/citas/{id}/estado", async (AppDbContext db, int id, CitaEstadoRequest req) =>
+{
+    var permitidos = new[] { "pendiente", "confirmada", "atendida", "cancelada" };
+    var estado = req.Estado?.Trim().ToLowerInvariant() ?? string.Empty;
+    if (!permitidos.Contains(estado))
+        return Results.BadRequest("Estado inválido");
+
+    var cita = await db.Citas.FindAsync(id);
+    if (cita is null) return Results.NotFound();
+
+    cita.Estado = estado;
+    await db.SaveChangesAsync();
+    return Results.Ok(cita);
+}).RequireAuthorization();
+
+app.MapDelete("/api/citas/{id}", async (AppDbContext db, int id) =>
+{
+    var cita = await db.Citas.FindAsync(id);
+    if (cita is null) return Results.NotFound();
+
+    db.Citas.Remove(cita);
+    await db.SaveChangesAsync();
+    return Results.NoContent();
+}).RequireAuthorization(policy => policy.RequireRole("admin"));
+
+// SUBIDA DE IMÁGENES DE REPUESTOS
+app.MapPost("/api/upload", async (HttpRequest request, IFormFile file) =>
+{
+    if (file is null || file.Length == 0)
+        return Results.BadRequest("No se recibió ningún archivo");
+
+    if (file.Length > 5 * 1024 * 1024)
+        return Results.BadRequest("La imagen no puede superar los 5 MB");
+
+    var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
+    var permitidas = new[] { ".jpg", ".jpeg", ".png", ".webp" };
+    if (!permitidas.Contains(ext))
+        return Results.BadRequest("Formato no permitido (usa JPG, PNG o WEBP)");
+
+    var nombreArchivo = $"{Guid.NewGuid():N}{ext}";
+    var rutaDestino = Path.Combine(uploadsDir, nombreArchivo);
+
+    await using (var stream = File.Create(rutaDestino))
+    {
+        await file.CopyToAsync(stream);
+    }
+
+    var urlPublica = $"{request.Scheme}://{request.Host}/uploads/{nombreArchivo}";
+    return Results.Ok(new { url = urlPublica });
+})
+.RequireAuthorization()
+.DisableAntiforgery();
+
 app.Run();
 
 record LoginRequest(string Username, string Password);
 record RegisterRequest(string Username, string Password);
 record VentaRequest(int Cantidad = 1);
+record CitaRequest(string? ClienteNombre, string? Telefono, string? Moto, string Fecha, string Hora);
+record CitaEstadoRequest(string Estado);

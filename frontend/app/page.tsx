@@ -39,15 +39,21 @@ interface Producto {
   precio: number;
   stock: number;
   imagenUrl?: string;
+  categoria?: string;
+  compatibilidad?: string;
 }
 
 export default function LandingPage() {
   const [productos, setProductos] = useState<Producto[]>([]);
   const [busqueda, setBusqueda] = useState("");
+  const [categoriaActiva, setCategoriaActiva] = useState("Todas");
 
   // 📅 Estados para Agendamiento
+  const [citaNombre, setCitaNombre] = useState("");
+  const [citaMoto, setCitaMoto] = useState("");
   const [citaFecha, setCitaFecha] = useState("");
   const [citaHora, setCitaHora] = useState("13:00");
+  const [enviandoCita, setEnviandoCita] = useState(false);
 
   // 🚨 Estado para el Modal
   const [productoSeleccionado, setProductoSeleccionado] =
@@ -84,12 +90,32 @@ export default function LandingPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [productoSeleccionado]);
 
+  const categorias = useMemo(() => {
+    const set = new Set<string>();
+    productos.forEach((p) => {
+      if (p.categoria && p.categoria.trim()) set.add(p.categoria.trim());
+    });
+    return ["Todas", ...Array.from(set).sort()];
+  }, [productos]);
+
   const resultados = useMemo(() => {
-    if (busqueda.trim() === "") return [];
+    const q = busqueda.trim().toLowerCase();
+    if (q === "" && categoriaActiva === "Todas") return [];
     return productos
-      .filter((p) => p.nombre.toLowerCase().includes(busqueda.toLowerCase()))
+      .filter((p) => {
+        const matchCat =
+          categoriaActiva === "Todas" ||
+          (p.categoria || "General").toLowerCase() === categoriaActiva.toLowerCase();
+        if (!matchCat) return false;
+        if (q === "") return true;
+        return (
+          p.nombre.toLowerCase().includes(q) ||
+          (p.categoria || "").toLowerCase().includes(q) ||
+          (p.compatibilidad || "").toLowerCase().includes(q)
+        );
+      })
       .slice(0, 8);
-  }, [busqueda, productos]);
+  }, [busqueda, categoriaActiva, productos]);
 
   // 📲 Consultar Repuesto por WhatsApp
   const consultarWhatsApp = (p: Producto) => {
@@ -113,8 +139,8 @@ export default function LandingPage() {
     );
   };
 
-  // 🔧 Agendar Cita por WhatsApp
-  const agendarCitaWhatsApp = () => {
+  // 🔧 Agendar Cita: guarda en MariaDB y abre WhatsApp con el ticket
+  const agendarCitaWhatsApp = async () => {
     if (!citaFecha) {
       toast.error("Por favor, selecciona una fecha");
       return;
@@ -124,8 +150,39 @@ export default function LandingPage() {
       return;
     }
 
+    setEnviandoCita(true);
+    try {
+      const res = await fetch(apiUrl("/api/citas"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clienteNombre: citaNombre.trim() || "Cliente Web",
+          moto: citaMoto.trim() || "No especificada",
+          fecha: citaFecha,
+          hora: citaHora,
+        }),
+      });
+
+      if (res.status === 409) {
+        const msg = await res.text();
+        toast.error(msg || "Ese horario ya está reservado, elige otra hora.");
+        return;
+      }
+
+      if (res.ok) {
+        toast.success("¡Cita registrada! Abriendo WhatsApp para confirmar...");
+      }
+    } catch {
+      // Si el backend no responde, igual permitimos enviar el mensaje por WhatsApp
+    } finally {
+      setEnviandoCita(false);
+    }
+
+    const detalleCliente = citaNombre.trim() ? `\n👤 *Cliente:* ${citaNombre.trim()}` : "";
+    const detalleMoto = citaMoto.trim() ? `\n🏍️ *Moto:* ${citaMoto.trim()}` : "";
+
     abrirWhatsApp(
-      `🔧 *SOLICITUD DE MANTENIMIENTO*\n\nHola Sullana Motos, deseo separar una cita para mi moto:\n\n📅 *Fecha:* ${citaFecha}\n⏰ *Hora:* ${citaHora}\n\n¿Me podrían confirmar si tienen espacio disponible?`,
+      `🔧 *SOLICITUD DE MANTENIMIENTO*\n\nHola Sullana Motos, deseo separar una cita para mi moto:${detalleCliente}${detalleMoto}\n📅 *Fecha:* ${citaFecha}\n⏰ *Hora:* ${citaHora}\n\n¿Me podrían confirmar si tienen espacio disponible?`,
     );
   };
 
@@ -165,12 +222,18 @@ export default function LandingPage() {
             </div>
 
             <div className="p-10 md:w-1/2 flex flex-col justify-center">
-              <span className="text-orange-500 font-black text-[9px] tracking-[0.4em] uppercase mb-4 block">
-                Sullana Motos Pro
+              <span className="text-orange-500 font-black text-[9px] tracking-[0.4em] uppercase mb-2 block">
+                Sullana Motos Pro • {productoSeleccionado.categoria || "General"}
               </span>
-              <h3 className="text-3xl font-black uppercase italic leading-[0.9] mb-4 text-white tracking-tighter">
+              <h3 className="text-3xl font-black uppercase italic leading-[0.9] mb-3 text-white tracking-tighter">
                 {productoSeleccionado.nombre}
               </h3>
+              {productoSeleccionado.compatibilidad && (
+                <p className="text-xs text-gray-400 mb-4">
+                  <span className="font-bold text-gray-300">Compatible:</span>{" "}
+                  {productoSeleccionado.compatibilidad}
+                </p>
+              )}
               <div className="flex items-baseline gap-2 mb-4">
                 <span className="text-4xl font-black text-white">
                   S/. {productoSeleccionado.precio}
@@ -266,7 +329,7 @@ export default function LandingPage() {
               <input
                 ref={buscadorRef}
                 type="text"
-                placeholder="Buscar repuesto..."
+                placeholder="Buscar repuesto o modelo de moto..."
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
                 className="w-full bg-[#0a0e17] border border-gray-800 p-4 pl-12 rounded-2xl text-xs outline-none focus:border-orange-500 transition-all text-white"
@@ -276,6 +339,24 @@ export default function LandingPage() {
                 className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-600"
               />
             </div>
+            {categorias.length > 2 && (
+              <div className="flex flex-wrap gap-1.5">
+                {categorias.slice(0, 6).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategoriaActiva(cat)}
+                    className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-wider transition-all ${
+                      categoriaActiva === cat
+                        ? "bg-orange-600 text-white"
+                        : "bg-[#0a0e17] text-gray-400 border border-gray-800 hover:border-orange-500/50"
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="grid grid-cols-4 gap-3 min-h-[140px]">
               {resultados.length > 0
                 ? resultados.map((p) => (
@@ -320,35 +401,54 @@ export default function LandingPage() {
                 Agendar <br /> Mantenimiento
               </h3>
             </div>
-            <div className="space-y-4">
-              <div className="space-y-1">
-                <label className="text-[9px] font-bold text-gray-600 uppercase ml-2">
-                  Fecha
-                </label>
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
                 <input
-                  type="date"
-                  min={fechaHoy()}
-                  value={citaFecha}
-                  onChange={(e) => setCitaFecha(e.target.value)}
-                  className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500"
+                  type="text"
+                  placeholder="Tu nombre"
+                  value={citaNombre}
+                  onChange={(e) => setCitaNombre(e.target.value)}
+                  className="w-full bg-[#0a0e17] border border-gray-800 p-3.5 rounded-2xl text-xs text-white outline-none focus:border-orange-500"
+                />
+                <input
+                  type="text"
+                  placeholder="Moto (ej. Pulsar 180)"
+                  value={citaMoto}
+                  onChange={(e) => setCitaMoto(e.target.value)}
+                  className="w-full bg-[#0a0e17] border border-gray-800 p-3.5 rounded-2xl text-xs text-white outline-none focus:border-orange-500"
                 />
               </div>
-              <div className="space-y-1">
-                <label className="text-[9px] font-bold text-gray-600 uppercase ml-2">
-                  Hora
-                </label>
-                <input
-                  type="time"
-                  value={citaHora}
-                  onChange={(e) => setCitaHora(e.target.value)}
-                  className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[9px] font-bold text-gray-600 uppercase ml-2">
+                    Fecha
+                  </label>
+                  <input
+                    type="date"
+                    min={fechaHoy()}
+                    value={citaFecha}
+                    onChange={(e) => setCitaFecha(e.target.value)}
+                    className="w-full bg-[#0a0e17] border border-gray-800 p-3.5 rounded-2xl text-xs text-white outline-none focus:border-orange-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[9px] font-bold text-gray-600 uppercase ml-2">
+                    Hora
+                  </label>
+                  <input
+                    type="time"
+                    value={citaHora}
+                    onChange={(e) => setCitaHora(e.target.value)}
+                    className="w-full bg-[#0a0e17] border border-gray-800 p-3.5 rounded-2xl text-xs text-white outline-none focus:border-orange-500"
+                  />
+                </div>
               </div>
               <button
                 onClick={agendarCitaWhatsApp}
-                className="w-full bg-orange-600 hover:bg-orange-500 text-white py-4 rounded-2xl font-black uppercase text-[10px] tracking-widest transition-all shadow-lg shadow-orange-900/20"
+                disabled={enviandoCita}
+                className="w-full bg-orange-600 hover:bg-orange-500 disabled:opacity-60 text-white py-4 rounded-2xl font-black uppercase text-[10px] tracking-widest transition-all shadow-lg shadow-orange-900/20"
               >
-                Agendar Cita
+                {enviandoCita ? "Registrando cita..." : "Agendar Cita"}
               </button>
             </div>
           </div>

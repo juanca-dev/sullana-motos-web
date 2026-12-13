@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { 
   Plus, Trash2, Package, LogOut, Bike, 
-  RefreshCcw, Pencil, Search,
+  RefreshCcw, Pencil, Search, Calendar, Upload, CheckCircle2, XCircle,
   ShoppingCart, FileText, Table as TableIcon, History, AlertTriangle
 } from "lucide-react";
 import { toast, Toaster } from "react-hot-toast";
@@ -15,6 +15,17 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable"; 
 import * as XLSX from "xlsx";
 
+const CATEGORIAS = [
+  "General",
+  "Aceites",
+  "Frenos",
+  "Llantas",
+  "Arrastre",
+  "Eléctrico",
+  "Motor",
+  "Accesorios",
+];
+
 // --- INTERFACES ---
 interface Producto {
   id: number;
@@ -22,6 +33,19 @@ interface Producto {
   precio: number;
   stock: number;
   imagenUrl?: string;
+  categoria?: string;
+  compatibilidad?: string;
+}
+
+interface Cita {
+  id: number;
+  clienteNombre: string;
+  telefono: string;
+  moto: string;
+  fecha: string;
+  hora: string;
+  estado: "pendiente" | "confirmada" | "atendida" | "cancelada";
+  fechaRegistro: string;
 }
 
 interface Venta {
@@ -38,10 +62,21 @@ interface Venta {
 export default function AdminDashboard() {
   const [productos, setProductos] = useState<Producto[]>([]);
   const [ventasRecientes, setVentasRecientes] = useState<Venta[]>([]);
+  const [citas, setCitas] = useState<Cita[]>([]);
+  const [vistaActiva, setVistaActiva] = useState<"inventario" | "citas">("inventario");
   const [cajaDelDia, setCajaDelDia] = useState(0);
   const [busqueda, setBusqueda] = useState("");
   const [usuario, setUsuario] = useState({ nombre: "", rol: "" });
-  const [form, setForm] = useState({ id: 0, nombre: "", precio: 0, stock: 0, imagenUrl: "" });
+  const [form, setForm] = useState({
+    id: 0,
+    nombre: "",
+    precio: 0,
+    stock: 0,
+    imagenUrl: "",
+    categoria: "General",
+    compatibilidad: "",
+  });
+  const [subiendoFoto, setSubiendoFoto] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [productToDelete, setProductToDelete] = useState<number | null>(null);
@@ -84,6 +119,24 @@ export default function AdminDashboard() {
     }
   }, [router]);
 
+  const cargarCitas = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl("/api/citas"), {
+        headers: authHeaders(),
+      });
+      if (res.status === 401) {
+        clearSession();
+        router.replace("/login");
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      setCitas(Array.isArray(data) ? data : []);
+    } catch {
+      console.error("Error cargando citas");
+    }
+  }, [router]);
+
   useEffect(() => {
     const token = getAuthToken();
     const savedRol = localStorage.getItem("userRol");
@@ -100,8 +153,9 @@ export default function AdminDashboard() {
     setUsuario({ nombre: savedName || "Usuario", rol: savedRol });
     cargarProductos();
     cargarVentasHoy();
+    cargarCitas();
     audioVenta.current = new Audio("https://assets.mixkit.co/active_storage/sfx/2012/2012-preview.mp3");
-  }, [router, cargarProductos, cargarVentasHoy]);
+  }, [router, cargarProductos, cargarVentasHoy, cargarCitas]);
 
   const manejarErrorAuth = (status: number): boolean => {
     if (status === 401) {
@@ -168,9 +222,80 @@ export default function AdminDashboard() {
   };
 
   const prepararEdicion = (p: Producto) => {
-    setForm({ id: p.id, nombre: p.nombre, precio: p.precio, stock: p.stock, imagenUrl: p.imagenUrl || "" });
+    setForm({
+      id: p.id,
+      nombre: p.nombre,
+      precio: p.precio,
+      stock: p.stock,
+      imagenUrl: p.imagenUrl || "",
+      categoria: p.categoria || "General",
+      compatibilidad: p.compatibilidad || "",
+    });
     setIsEditing(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const subirImagen = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSubiendoFoto(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch(apiUrl("/api/upload"), {
+        method: "POST",
+        headers: authHeaders(),
+        body: fd,
+      });
+      if (manejarErrorAuth(res.status)) return;
+      if (res.ok) {
+        const data = await res.json();
+        setForm((prev) => ({ ...prev, imagenUrl: data.url }));
+        toast.success("Foto subida correctamente");
+      } else {
+        const msg = await res.text();
+        toast.error(msg || "No se pudo subir la imagen");
+      }
+    } catch {
+      toast.error("Error subiendo la imagen");
+    } finally {
+      setSubiendoFoto(false);
+      e.target.value = "";
+    }
+  };
+
+  const cambiarEstadoCita = async (id: number, estado: Cita["estado"]) => {
+    try {
+      const res = await fetch(apiUrl(`/api/citas/${id}/estado`), {
+        method: "PATCH",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ estado }),
+      });
+      if (manejarErrorAuth(res.status)) return;
+      if (res.ok) {
+        toast.success(`Cita marcada como ${estado}`);
+        cargarCitas();
+      }
+    } catch {
+      toast.error("Error actualizando la cita");
+    }
+  };
+
+  const eliminarCita = async (id: number) => {
+    if (usuario.rol !== "admin") return toast.error("Solo administradores pueden eliminar citas");
+    try {
+      const res = await fetch(apiUrl(`/api/citas/${id}`), {
+        method: "DELETE",
+        headers: authHeaders(),
+      });
+      if (manejarErrorAuth(res.status)) return;
+      if (res.ok) {
+        toast.success("Cita eliminada");
+        cargarCitas();
+      }
+    } catch {
+      toast.error("Error eliminando la cita");
+    }
   };
 
   const guardarProducto = async () => {
@@ -187,7 +312,15 @@ export default function AdminDashboard() {
       if (res.ok) {
         toast.success(isEditing ? "¡Actualizado!" : "¡Guardado!");
         setIsEditing(false);
-        setForm({ id: 0, nombre: "", precio: 0, stock: 0, imagenUrl: "" });
+        setForm({
+          id: 0,
+          nombre: "",
+          precio: 0,
+          stock: 0,
+          imagenUrl: "",
+          categoria: "General",
+          compatibilidad: "",
+        });
         cargarProductos();
       }
     } catch { toast.error("Error al guardar"); }
@@ -237,9 +370,16 @@ export default function AdminDashboard() {
     XLSX.writeFile(wb, "Inventario.xlsx");
   };
 
-  const productosFiltrados = productos.filter(p => 
-    p.nombre.toLowerCase().includes(busqueda.toLowerCase())
-  );
+  const productosFiltrados = productos.filter(p => {
+    const q = busqueda.toLowerCase();
+    return (
+      p.nombre.toLowerCase().includes(q) ||
+      (p.categoria || "").toLowerCase().includes(q) ||
+      (p.compatibilidad || "").toLowerCase().includes(q)
+    );
+  });
+
+  const citasPendientes = citas.filter((c) => c.estado === "pendiente").length;
 
   return (
     <main className="min-h-screen bg-[#0a0e17] text-white p-6 font-sans relative">
@@ -406,11 +546,34 @@ export default function AdminDashboard() {
                 <input type="number" placeholder="Precio" className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={form.precio || ""} onChange={e=>setForm({...form, precio: parseFloat(e.target.value)})} />
                 <input type="number" placeholder="Stock" className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={form.stock || ""} onChange={e=>setForm({...form, stock: parseInt(e.target.value)})} />
               </div>
-              <input placeholder="URL Imagen" className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={form.imagenUrl} onChange={e=>setForm({...form, imagenUrl: e.target.value})} />
+              <div className="grid grid-cols-2 gap-4">
+                <select
+                  className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500"
+                  value={form.categoria}
+                  onChange={e => setForm({ ...form, categoria: e.target.value })}
+                >
+                  {CATEGORIAS.map((cat) => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
+                </select>
+                <input
+                  placeholder="Moto (ej. Pulsar, FZ)"
+                  className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500"
+                  value={form.compatibilidad}
+                  onChange={e => setForm({ ...form, compatibilidad: e.target.value })}
+                />
+              </div>
+              <div className="flex gap-2">
+                <input placeholder="URL Imagen o sube foto →" className="w-full bg-[#0a0e17] border border-gray-800 p-4 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={form.imagenUrl} onChange={e=>setForm({...form, imagenUrl: e.target.value})} />
+                <label className="shrink-0 px-4 bg-[#0a0e17] border border-gray-800 hover:border-orange-500 rounded-2xl flex items-center justify-center cursor-pointer text-orange-500 transition-all" title="Subir foto desde PC/Celular">
+                  <Upload size={16} className={subiendoFoto ? "animate-bounce" : ""} />
+                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={subirImagen} disabled={subiendoFoto} />
+                </label>
+              </div>
               <button onClick={guardarProducto} className={`w-full py-4 rounded-2xl font-black uppercase text-[10px] transition-all ${isEditing ? 'bg-blue-600' : 'bg-orange-600 shadow-xl'}`}>
                 {isEditing ? "Actualizar" : "Guardar en Stock"}
               </button>
-              {isEditing && <button onClick={()=>{setIsEditing(false); setForm({id:0,nombre:"",precio:0,stock:0,imagenUrl:""})}} className="w-full text-xs text-gray-500 underline mt-2">Cancelar</button>}
+              {isEditing && <button onClick={()=>{setIsEditing(false); setForm({id:0,nombre:"",precio:0,stock:0,imagenUrl:"",categoria:"General",compatibilidad:""})}} className="w-full text-xs text-gray-500 underline mt-2">Cancelar</button>}
             </div>
           </section>
 
@@ -439,15 +602,45 @@ export default function AdminDashboard() {
 
         <section className="lg:col-span-3 bg-[#161b22] rounded-[2.5rem] border border-gray-800 shadow-xl overflow-hidden h-fit">
           <div className="p-8 border-b border-gray-800 flex flex-col md:flex-row justify-between items-center gap-6 bg-[#1c2128]">
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => setVistaActiva("inventario")}
+                className={`px-5 py-2.5 rounded-2xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 transition-all ${
+                  vistaActiva === "inventario"
+                    ? "bg-orange-600 text-white shadow-lg shadow-orange-900/30"
+                    : "bg-[#0a0e17] text-gray-400 border border-gray-800 hover:text-white"
+                }`}
+              >
+                <Package size={14} /> Inventario
+              </button>
+              <button
+                onClick={() => setVistaActiva("citas")}
+                className={`px-5 py-2.5 rounded-2xl text-[10px] font-black uppercase tracking-widest flex items-center gap-2 transition-all ${
+                  vistaActiva === "citas"
+                    ? "bg-orange-600 text-white shadow-lg shadow-orange-900/30"
+                    : "bg-[#0a0e17] text-gray-400 border border-gray-800 hover:text-white"
+                }`}
+              >
+                <Calendar size={14} /> Agenda de Citas
+                {citasPendientes > 0 && (
+                  <span className="bg-white/20 text-white px-2 py-0.5 rounded-full text-[9px]">
+                    {citasPendientes}
+                  </span>
+                )}
+              </button>
+            </div>
             <div className="flex items-center gap-4">
-              <button onClick={() => { cargarProductos(); cargarVentasHoy(); }} className="p-3 bg-[#0a0e17] rounded-xl text-gray-500 hover:text-white transition-all"><RefreshCcw size={18}/></button>
-              <div className="relative w-72">
-                <input placeholder="Buscar repuesto..." className="w-full bg-[#0a0e17] border border-gray-800 p-3 pl-12 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={busqueda} onChange={e=>setBusqueda(e.target.value)} />
-                <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-600" />
-              </div>
+              <button onClick={() => { cargarProductos(); cargarVentasHoy(); cargarCitas(); }} className="p-3 bg-[#0a0e17] rounded-xl text-gray-500 hover:text-white transition-all"><RefreshCcw size={18}/></button>
+              {vistaActiva === "inventario" && (
+                <div className="relative w-72">
+                  <input placeholder="Buscar repuesto, categoría o moto..." className="w-full bg-[#0a0e17] border border-gray-800 p-3 pl-12 rounded-2xl text-xs text-white outline-none focus:border-orange-500" value={busqueda} onChange={e=>setBusqueda(e.target.value)} />
+                  <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-600" />
+                </div>
+              )}
             </div>
           </div>
-          
+
+          {vistaActiva === "inventario" ? (
           <div className="overflow-x-auto p-4">
             <table className="w-full text-left">
               <thead className="bg-[#0a0e17] text-[10px] text-gray-500 uppercase font-black">
@@ -461,7 +654,13 @@ export default function AdminDashboard() {
                         <Image src={p.imagenUrl || "https://img.freepik.com/vector-premium/icono-neumatico-moto_43605-2070.jpg"} alt="img" fill className="object-cover rounded-2xl border-2 border-gray-800 group-hover:border-orange-500 transition-all" unoptimized />
                       </div>
                     </td>
-                    <td className="p-4 font-bold text-gray-200">{p.nombre}</td>
+                    <td className="p-4">
+                      <p className="font-bold text-gray-200">{p.nombre}</p>
+                      <p className="text-[10px] text-gray-500 uppercase font-bold mt-0.5">
+                        <span className="text-orange-400">{p.categoria || "General"}</span>
+                        {p.compatibilidad ? ` • ${p.compatibilidad}` : ""}
+                      </p>
+                    </td>
                     <td className="p-4 text-orange-500 font-bold text-sm">S/. {p.precio.toFixed(2)}</td>
                     <td className={`p-4 font-black ${p.stock < 5 ? 'text-red-500' : 'text-green-500'}`}>{p.stock} UNID</td>
                     <td className="p-4 flex justify-center gap-3">
@@ -474,6 +673,87 @@ export default function AdminDashboard() {
               </tbody>
             </table>
           </div>
+          ) : (
+          <div className="overflow-x-auto p-4">
+            {citas.length === 0 ? (
+              <p className="text-center text-gray-500 text-xs py-16">
+                No hay citas registradas todavía. Las citas que los clientes agenden desde la web aparecerán aquí.
+              </p>
+            ) : (
+              <table className="w-full text-left">
+                <thead className="bg-[#0a0e17] text-[10px] text-gray-500 uppercase font-black">
+                  <tr>
+                    <th className="p-5">FECHA / HORA</th>
+                    <th className="p-5">CLIENTE Y MOTO</th>
+                    <th className="p-5">ESTADO</th>
+                    <th className="p-5 text-center">ACCIONES</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {citas.map((c) => (
+                    <tr key={c.id} className="border-b border-gray-800/30 hover:bg-white/5 transition-all">
+                      <td className="p-4">
+                        <p className="font-black text-white text-xs">{c.fecha}</p>
+                        <p className="text-[11px] text-orange-400 font-bold">{c.hora}</p>
+                      </td>
+                      <td className="p-4">
+                        <p className="font-bold text-gray-200 text-sm">{c.clienteNombre}</p>
+                        <p className="text-[11px] text-gray-500">{c.moto}</p>
+                      </td>
+                      <td className="p-4">
+                        <span className={`px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest ${
+                          c.estado === "pendiente" ? "bg-yellow-500/15 text-yellow-400 border border-yellow-500/30" :
+                          c.estado === "confirmada" ? "bg-blue-500/15 text-blue-400 border border-blue-500/30" :
+                          c.estado === "atendida" ? "bg-green-500/15 text-green-400 border border-green-500/30" :
+                          "bg-red-500/15 text-red-400 border border-red-500/30"
+                        }`}>
+                          {c.estado}
+                        </span>
+                      </td>
+                      <td className="p-4 flex justify-center gap-2">
+                        {c.estado === "pendiente" && (
+                          <button
+                            onClick={() => cambiarEstadoCita(c.id, "confirmada")}
+                            className="px-3 py-2 bg-blue-600/20 text-blue-400 hover:bg-blue-600 hover:text-white rounded-xl text-[10px] font-black uppercase transition-all"
+                          >
+                            Confirmar
+                          </button>
+                        )}
+                        {(c.estado === "pendiente" || c.estado === "confirmada") && (
+                          <button
+                            onClick={() => cambiarEstadoCita(c.id, "atendida")}
+                            className="p-2.5 bg-green-600/20 text-green-400 hover:bg-green-600 hover:text-white rounded-xl transition-all"
+                            title="Marcar atendida"
+                          >
+                            <CheckCircle2 size={16} />
+                          </button>
+                        )}
+                        {c.estado !== "cancelada" && c.estado !== "atendida" && (
+                          <button
+                            onClick={() => cambiarEstadoCita(c.id, "cancelada")}
+                            className="p-2.5 bg-yellow-600/20 text-yellow-400 hover:bg-yellow-600 hover:text-white rounded-xl transition-all"
+                            title="Cancelar cita"
+                          >
+                            <XCircle size={16} />
+                          </button>
+                        )}
+                        {usuario.rol === "admin" && (
+                          <button
+                            onClick={() => eliminarCita(c.id)}
+                            className="p-2.5 bg-red-600/20 text-red-400 hover:bg-red-600 hover:text-white rounded-xl transition-all"
+                            title="Eliminar cita"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          )}
         </section>
       </div>
     </main>

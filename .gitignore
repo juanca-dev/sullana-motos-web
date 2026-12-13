@@ -43,6 +43,9 @@ appsettings.*.local.json
 appsettings.Local.json
 secrets.json
 
+# Imágenes subidas por usuarios en desarrollo
+backend/wwwroot/uploads/
+
 # ---------- Node / Next.js (respaldo global) ----------
 node_modules/
 .next/
